@@ -81,5 +81,28 @@ describe('HTTP API', () => {
     assert.equal(response.status, 200);
     assert.match(text, /Daily Dungeon/);
     assert.match(text, /game\.js/);
+    assert.match(text, /view3d/);
+    assert.match(text, /joystick/);
+    assert.match(text, /mute-btn/);
+    assert.match(text, /Skin: 3D/);
+  });
+
+  it('serves Three.js modules for the 3D skin', async () => {
+    const moduleFile = await get('/vendor/three/three.module.js');
+    const coreFile = await get('/vendor/three/three.core.js');
+    const renderer = await get('/renderer3d.js');
+    const models = await get('/models3d.js');
+    const audio = await get('/sfx.js');
+
+    assert.equal(moduleFile.response.status, 200);
+    assert.match(moduleFile.text, /three\.core\.js/);
+    assert.equal(coreFile.response.status, 200);
+    assert.match(coreFile.text, /REVISION/);
+    assert.equal(renderer.response.status, 200);
+    assert.match(renderer.text, /createDungeon3D/);
+    assert.equal(models.response.status, 200);
+    assert.match(models.text, /buildKnight/);
+    assert.equal(audio.response.status, 200);
+    assert.match(audio.text, /unlockAudio/);
   });
 });

@@ -25,11 +25,12 @@ bash dungeon.sh 42
 
 ## Play
 
-- Move `@` with arrow keys, WASD, or the on-screen D-pad. The player sprite slides from tile to tile.
-- `Skin: Terminal` shows the whole 40×20 map. `Skin: Dungeon` zooms in on the art tiles and follows the player.
+- Move `@` with arrow keys, WASD, or the on-screen joystick. The player sprite slides from tile to tile.
+- The game opens in `Skin: 3D`. The Skin button cycles `Terminal → 2D → 3D`. Terminal shows the whole 40×20 map. 2D zooms in on the art tiles. 3D builds a Three.js dungeon from the same `dungeon.sh` grid.
 - `#` walls block movement.
 - Fog of war hides unexplored tiles, dims tiles you have already seen, and lights tiles near you. Toggle Fog off for a full-map demo.
-- Bump `M` to fight. You strike first; a surviving monster hits back.
+- Bump `M`, or press Space / Attack, to fight. You strike first; a surviving monster hits back. Nearby monsters chase you after each turn.
+- Sound is procedural Web Audio. Use Sound: On / Off in the toolbar.
 - Step on `L` to collect gold or a healing potion.
 - Step on `E` to descend to the next floor.
 - Reach 0 HP and the run ends. Retry starts the same seed again.
@@ -84,7 +85,10 @@ dungeon.sh          # seeded Bash map generator (source of truth)
 server.js           # Express server: API + static files
 src/dungeon.js      # runs dungeon.sh and parses the map
 src/seeds.js        # daily seed, validation, per-floor seeds
-public/             # browser game (HTML, CSS, JS)
+public/             # browser game (HTML, CSS, JS, 3D renderer)
+public/renderer3d.js  # Three.js dungeon, knight walk cycle, follow camera
+public/models3d.js    # articulated knight, monsters, chests, sconces
+public/sfx.js         # procedural Web Audio cues
 tests/              # generator and API tests
 Dockerfile
 .github/workflows/ci.yml

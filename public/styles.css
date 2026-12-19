@@ -201,9 +201,41 @@ h1 {
   user-select: none;
 }
 
-.viewport.zoomed {
+.viewport.zoomed,
+.viewport.skin-3d {
   width: min(96vw, 760px);
   height: min(58vh, 520px);
+}
+
+.view3d {
+  display: none;
+  width: 100%;
+  height: 100%;
+  background: #05070b;
+}
+
+.viewport.skin-3d .camera {
+  display: none;
+}
+
+.viewport.skin-3d .view3d {
+  display: block;
+}
+
+.webgl-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  background: #05070b;
+}
+
+.webgl-fallback.hidden {
+  display: none;
 }
 
 .camera {
@@ -487,6 +519,85 @@ h1 {
   text-overflow: ellipsis;
 }
 
+.fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 4;
+}
+
+.float-num {
+  position: absolute;
+  transform: translate(-50%, -80%);
+  font-weight: 700;
+  font-size: 16px;
+  text-shadow: 0 0 8px rgba(0, 0, 0, 0.8);
+  animation: float-up 0.8s ease-out forwards;
+}
+
+.float-num.hit { color: #ffe08a; }
+.float-num.crit { color: #ff8a3d; font-size: 18px; }
+.float-num.hurt { color: #ff6b86; }
+.float-num.heal { color: #3ee0a0; }
+.float-num.loot { color: #ffd166; }
+
+@keyframes float-up {
+  0% { opacity: 0; transform: translate(-50%, -40%); }
+  20% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -140%); }
+}
+
+.touch-controls {
+  display: none;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 10px 0;
+}
+
+.joystick {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, #1a2433, #0d1420);
+  border: 1px solid #35506e;
+  position: relative;
+  touch-action: none;
+}
+
+.joystick-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #9af8ff;
+  position: absolute;
+  left: 32px;
+  top: 32px;
+  box-shadow: 0 0 16px rgba(124, 247, 255, 0.45);
+}
+
+.action-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-btn {
+  min-width: 92px;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: var(--panel);
+}
+
+.attack-btn {
+  background: #3a1820;
+  border-color: #7a3040;
+  color: #ffd0d8;
+  font-weight: 700;
+}
+
 .dpad {
   display: grid;
   grid-template-columns: repeat(3, 56px);
@@ -592,7 +703,8 @@ h1 {
   }
 
   /* Keep the zoomed Dungeon view short enough that the D-pad stays on screen. */
-  .viewport.zoomed {
+  .viewport.zoomed,
+  .viewport.skin-3d {
     height: min(34dvh, 300px);
   }
 
@@ -601,12 +713,13 @@ h1 {
   }
 }
 
-/* On phones, put the D-pad right under the map so it stays reachable. */
+/* On phones, put the joystick and action buttons under the map. */
 @media (max-width: 899px) {
   .topbar { order: 1; }
   .controls { order: 2; }
   .stage { order: 3; }
-  .dpad { order: 4; }
+  .touch-controls { display: flex; order: 4; }
+  .dpad { display: none; }
   .log-panel { order: 5; }
   .hint { order: 6; }
 }
