@@ -202,8 +202,8 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     }),
     stone: makeStandard({ color: 0x9aa0a8 }),
     portal: makeStandard({ color: 0xffe08a, emissive: 0xffc14a, emissiveIntensity: 1.5 }),
-    armor: makeStandard({ color: 0xc5ced6, metalness: 0.78, roughness: 0.28 }),
-    armorDark: makeStandard({ color: 0x6d7680, metalness: 0.7, roughness: 0.34 }),
+    armor: makeStandard({ color: 0x8e99a6, metalness: 0.82, roughness: 0.3 }),
+    armorDark: makeStandard({ color: 0x4d5660, metalness: 0.74, roughness: 0.36 }),
     cape: makeStandard({ color: 0x1f4f9a, roughness: 0.78, metalness: 0.05, side: THREE.DoubleSide }),
     plume: makeStandard({ color: 0xb4233a, roughness: 0.7 }),
     visor: makeStandard({ color: 0x1a1e24, metalness: 0.4, roughness: 0.4 }),
@@ -218,7 +218,7 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     flame: new THREE.MeshBasicMaterial({ color: 0xffb347 }),
     flameCore: new THREE.MeshBasicMaterial({ color: 0xfff1c2 }),
     slash: new THREE.MeshBasicMaterial({
-      color: 0xe8fbff, transparent: true, opacity: 0.0, side: THREE.DoubleSide,
+      color: 0xb8f4ff, transparent: true, opacity: 0.0, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }),
     debris: makeStandard({ color: 0x8b8478, roughness: 0.92 }),
@@ -409,17 +409,17 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     }
 
     if (fogEnabled) {
-      ambient.intensity = 0.3;
-      hemi.intensity = 0.24;
-      sun.intensity = 0.08;
-      rim.intensity = 0.22;
-      scene.fog.density = 0.034;
+      ambient.intensity = 0.36;
+      hemi.intensity = 0.3;
+      sun.intensity = 0.1;
+      rim.intensity = 0.28;
+      scene.fog.density = 0.03;
     } else {
-      ambient.intensity = 0.72;
-      hemi.intensity = 0.55;
-      sun.intensity = 0.38;
-      rim.intensity = 0.3;
-      scene.fog.density = 0.006;
+      ambient.intensity = 0.78;
+      hemi.intensity = 0.58;
+      sun.intensity = 0.42;
+      rim.intensity = 0.34;
+      scene.fog.density = 0.004;
     }
 
     sconces.forEach((sconce) => {
@@ -830,8 +830,8 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
 
   function cameraOffset() {
     const mobile = viewport.clientWidth < 720;
-    const distance = mobile ? 7.6 : 6.3;
-    const pitch = THREE.MathUtils.degToRad(50);
+    const distance = mobile ? 7.2 : 5.7;
+    const pitch = THREE.MathUtils.degToRad(46);
     return new THREE.Vector3(0, Math.sin(pitch) * distance, Math.cos(pitch) * distance);
   }
 

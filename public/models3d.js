@@ -173,10 +173,12 @@ export function buildKnight(mats) {
   const helmet = new THREE.Group();
   helmet.position.y = 0.56;
   const skull = lathe([
-    [0.02, -0.1], [0.1, -0.09], [0.125, -0.02], [0.12, 0.06], [0.08, 0.12], [0.03, 0.14],
-  ], 16, mats.armor);
-  const visor = mesh(new THREE.BoxGeometry(0.16, 0.028, 0.03), mats.visor);
-  visor.position.set(0, 0.01, 0.11);
+    [0.02, -0.11], [0.11, -0.1], [0.135, -0.02], [0.13, 0.07], [0.09, 0.13], [0.03, 0.15],
+  ], 18, mats.armor);
+  const visor = mesh(new THREE.BoxGeometry(0.17, 0.034, 0.035), mats.visor);
+  visor.position.set(0, 0.015, 0.12);
+  const visorGlow = mesh(new THREE.BoxGeometry(0.12, 0.012, 0.02), mats.bladeGlow, { cast: false });
+  visorGlow.position.set(0, 0.015, 0.135);
   const brow = mesh(new THREE.TorusGeometry(0.09, 0.012, 6, 12, Math.PI), mats.armorDark);
   brow.rotation.x = Math.PI / 2;
   brow.position.set(0, 0.04, 0.04);
@@ -188,7 +190,7 @@ export function buildKnight(mats) {
   const crestTail = mesh(new THREE.CapsuleGeometry(0.02, 0.16, 4, 8), mats.plume);
   crestTail.rotation.x = 0.9;
   crestTail.position.set(0, 0.12, -0.12);
-  helmet.add(skull, visor, brow, nasal, crest, crestTail);
+  helmet.add(skull, visor, visorGlow, brow, nasal, crest, crestTail);
   hips.add(helmet);
 
   const shield = new THREE.Group();
@@ -347,7 +349,7 @@ export function buildMonster(mats, kind) {
     const eyeGlow = new THREE.PointLight(0xff3030, 1.15, 2.4, 2);
     eyeGlow.position.set(0, 0.72, 0.16);
     body.add(eyeGlow);
-    root.scale.setScalar(1.16);
+    root.scale.setScalar(1.28);
     const bar = hpBar();
     root.add(bar.root);
     return {
@@ -418,7 +420,7 @@ export function buildMonster(mats, kind) {
   const eyeGlow = new THREE.PointLight(0xff3030, 1.15, 2.4, 2);
   eyeGlow.position.set(0, 0.9, 0.12);
   body.add(eyeGlow);
-  root.scale.setScalar(1.14);
+  root.scale.setScalar(1.26);
   const bar = hpBar();
   root.add(bar.root);
   return {
@@ -429,36 +431,47 @@ export function buildMonster(mats, kind) {
 
 export function buildChest(mats) {
   const root = new THREE.Group();
-  const base = mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.22, 12), mats.wood, { receive: true });
-  base.scale.set(1.15, 1, 0.85);
-  base.position.y = 0.14;
+  const base = mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.22, 8), mats.wood, { receive: true });
+  base.scale.set(1.25, 1, 0.9);
+  base.position.y = 0.12;
+  const panel = mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.2, 8), mats.wood);
+  panel.scale.set(1.28, 1, 0.92);
+  panel.position.y = 0.13;
+
   const lidPivot = new THREE.Group();
-  lidPivot.position.set(0, 0.26, -0.16);
-  const lid = mesh(new THREE.SphereGeometry(0.24, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.wood);
-  lid.scale.set(1.15, 0.7, 0.85);
-  lid.position.set(0, 0.02, 0.16);
+  lidPivot.position.set(0, 0.24, -0.15);
+  const lid = mesh(
+    new THREE.CylinderGeometry(0.2, 0.2, 0.52, 16, 1, false, 0, Math.PI),
+    mats.wood,
+  );
+  lid.rotation.z = Math.PI / 2;
+  lid.position.set(0, 0.0, 0.15);
   lidPivot.add(lid);
-  const bandA = mesh(new THREE.TorusGeometry(0.25, 0.018, 8, 18), mats.iron);
-  bandA.rotation.x = Math.PI / 2;
-  bandA.scale.set(1.15, 0.85, 1);
-  bandA.position.y = 0.14;
-  const bandB = mesh(new THREE.TorusGeometry(0.2, 0.014, 8, 16), mats.iron);
-  bandB.rotation.y = Math.PI / 2;
-  bandB.position.y = 0.16;
-  const lock = mesh(new THREE.SphereGeometry(0.04, 10, 8), mats.gold);
-  lock.position.set(0, 0.2, 0.22);
-  const rivetGeo = new THREE.SphereGeometry(0.016, 6, 6);
-  for (let i = 0; i < 6; i += 1) {
+
+  const strapL = mesh(new THREE.TorusGeometry(0.2, 0.015, 8, 14, Math.PI), mats.iron);
+  strapL.rotation.y = Math.PI / 2;
+  strapL.position.set(-0.13, 0.24, 0);
+  const strapR = strapL.clone();
+  strapR.position.x = 0.13;
+  const band = mesh(new THREE.TorusGeometry(0.23, 0.016, 8, 16), mats.iron);
+  band.rotation.x = Math.PI / 2;
+  band.scale.set(1.2, 0.88, 1);
+  band.position.y = 0.13;
+  const lock = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.03, 10), mats.gold);
+  lock.rotation.x = Math.PI / 2;
+  lock.position.set(0, 0.2, 0.2);
+  const rivetGeo = new THREE.SphereGeometry(0.016, 8, 6);
+  [[-0.2, 0.08, 0.15], [0.2, 0.08, 0.15], [-0.2, 0.18, 0.15], [0.2, 0.18, 0.15]].forEach(([x, y, z]) => {
     const rivet = mesh(rivetGeo, mats.gold);
-    const a = (i / 6) * Math.PI * 2;
-    rivet.position.set(Math.cos(a) * 0.26, 0.14, Math.sin(a) * 0.2);
+    rivet.position.set(x, y, z);
     root.add(rivet);
-  }
-  const glow = new THREE.PointLight(0xffc14a, 0.85, 2.6, 2);
+  });
+  const glow = new THREE.PointLight(0xffc14a, 1.05, 3.0, 2);
   glow.position.y = 0.42;
-  const inner = mesh(new THREE.SphereGeometry(0.08, 8, 8), mats.gold, { cast: false });
-  inner.position.y = 0.22;
-  root.add(base, lidPivot, bandA, bandB, lock, glow, inner);
+  const inner = mesh(new THREE.SphereGeometry(0.06, 8, 8), mats.gold, { cast: false });
+  inner.position.y = 0.2;
+  root.add(base, panel, lidPivot, strapL, strapR, band, lock, glow, inner);
+  root.scale.setScalar(1.15);
   return { root, lidPivot, glow, opened: false };
 }
 

@@ -590,11 +590,24 @@ function collectLoot3D(x, y) {
 function tryRealtimeAttack() {
   if (!is3D() || state.busy || state.gameOver || !rt.player) return;
   if (rt.attackCd > 0) return;
+  const nearest = rt.monsters
+    .filter((monster) => !monster.dead)
+    .map((monster) => ({
+      monster,
+      dist: Math.hypot(monster.x - rt.player.x, monster.z - rt.player.z),
+    }))
+    .filter((item) => item.dist <= ATTACK_RANGE + 0.2)
+    .sort((a, b) => a.dist - b.dist)[0];
+  if (nearest) {
+    rt.player.yaw = Math.atan2(nearest.monster.x - rt.player.x, nearest.monster.z - rt.player.z);
+    rt.player.yawTarget = rt.player.yaw;
+  }
   rt.attackCd = ATTACK_COOLDOWN;
   rt.slashT = 0.28;
   rt.slashHit = false;
   sfx.slash();
   dungeon3d.playSlash();
+  resolveSlashHits();
 }
 
 function resolveSlashHits() {
@@ -603,18 +616,18 @@ function resolveSlashHits() {
   let hitAny = false;
   rt.monsters.forEach((monster) => {
     if (monster.dead) return;
-    if (!inAttackArc(rt.player.x, rt.player.z, rt.player.yaw, monster.x, monster.z, ATTACK_RANGE, ATTACK_ARC)) {
-      return;
-    }
+    const dist = Math.hypot(monster.x - rt.player.x, monster.z - rt.player.z);
+    const inFront = inAttackArc(rt.player.x, rt.player.z, rt.player.yaw, monster.x, monster.z, ATTACK_RANGE, ATTACK_ARC);
+    if (!inFront && dist > 0.95) return;
     const crit = hashString(`${state.seed}:${state.floor}:${monster.id}:${state.hp}:${monster.hp}`) % 100 < CRIT_CHANCE * 100;
     const damage = crit ? PLAYER_DAMAGE + 2 : PLAYER_DAMAGE;
     monster.hp -= damage;
     monster.hit = 0.28;
     const dx = monster.x - rt.player.x;
     const dz = monster.z - rt.player.z;
-    const dist = Math.hypot(dx, dz) || 1;
-    monster.knockX = (dx / dist) * 0.55;
-    monster.knockZ = (dz / dist) * 0.55;
+    const knockDist = Math.hypot(dx, dz) || 1;
+    monster.knockX = (dx / knockDist) * 0.55;
+    monster.knockZ = (dz / knockDist) * 0.55;
     monster.ai = 'idle';
     monster.telegraph = 0;
     hitAny = true;
@@ -772,25 +785,34 @@ function pushRealtimeVisuals() {
 }
 
 function tickRealtime(now) {
-  if (!rt.running || !is3D() || state.busy || state.gameOver || !rt.player) return;
-  const dt = Math.min(0.05, (now - rt.last) / 1000 || 0.016);
+  if (!rt.running) return;
+  requestAnimationFrame(tickRealtime);
+  if (!is3D() || state.busy || state.gameOver || !rt.player) {
+    rt.last = now;
+    return;
+  }
+  let remaining = Math.min(0.25, (now - rt.last) / 1000 || 0.016);
   rt.last = now;
 
-  const wish = wishFromInput();
-  integrateActor(rt.player, wish.x, wish.z, dt, state.grid, PLAYER_RADIUS, PLAYER_SPEED);
-  rt.player.yaw += angleDelta(rt.player.yaw, rt.player.yawTarget || 0) * Math.min(1, dt * 12);
+  while (remaining > 0) {
+    const dt = Math.min(0.02, remaining);
+    remaining -= dt;
+    const wish = wishFromInput();
+    integrateActor(rt.player, wish.x, wish.z, dt, state.grid, PLAYER_RADIUS, PLAYER_SPEED);
+    rt.player.yaw += angleDelta(rt.player.yaw, rt.player.yawTarget || 0) * Math.min(1, dt * 12);
 
-  rt.attackCd = Math.max(0, rt.attackCd - dt);
-  if (rt.slashT > 0) {
-    rt.slashT -= dt;
-    if (!rt.slashHit && rt.slashT <= 0.28 - ATTACK_HIT_AT) resolveSlashHits();
+    rt.attackCd = Math.max(0, rt.attackCd - dt);
+    if (rt.slashT > 0) {
+      rt.slashT -= dt;
+      if (!rt.slashHit && rt.slashT <= 0.28 - ATTACK_HIT_AT) resolveSlashHits();
+    }
+
+    updateMonsters3D(dt);
+    updateInteractions3D(dt);
   }
 
-  updateMonsters3D(dt);
   syncRealtimeTiles();
-  updateInteractions3D(dt);
   pushRealtimeVisuals();
-  requestAnimationFrame(tickRealtime);
 }
 
 function startRealtime() {
