@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Check dungeon.sh determinism for seed 42
+        run: |
+          bash dungeon.sh 42 > /tmp/dungeon-a.txt
+          bash dungeon.sh 42 > /tmp/dungeon-b.txt
+          diff -u /tmp/dungeon-a.txt /tmp/dungeon-b.txt
+
+      - name: Check dungeon.sh rejects an invalid seed
+        run: |
+          if bash dungeon.sh abc; then
+            echo "expected dungeon.sh to exit non-zero for an invalid seed"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run backend and API tests
+        run: npm test

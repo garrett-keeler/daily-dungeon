@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Daily Dungeon</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2305070b'/><text x='16' y='23' text-anchor='middle' font-size='20' fill='%237cf7ff'>@</text></svg>" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <p class="eyebrow">bash dungeon.sh · live map generator</p>
+          <h1>Daily Dungeon</h1>
+        </div>
+
+        <dl class="hud">
+          <div class="hud-item hp-item">
+            <dt>HP</dt>
+            <dd>
+              <div class="hp-track" aria-hidden="true">
+                <div id="hp-fill" class="hp-fill"></div>
+              </div>
+              <span id="hp-text">20/20</span>
+            </dd>
+          </div>
+          <div class="hud-item">
+            <dt>Floor</dt>
+            <dd id="floor-text">1</dd>
+          </div>
+          <div class="hud-item">
+            <dt>Score</dt>
+            <dd id="score-text">0</dd>
+          </div>
+          <div class="hud-item">
+            <dt>Gold</dt>
+            <dd id="gold-text">0</dd>
+          </div>
+          <div class="hud-item">
+            <dt>Seed</dt>
+            <dd id="seed-text">—</dd>
+          </div>
+        </dl>
+      </header>
+
+      <section class="controls" aria-label="Game controls">
+        <button type="button" id="daily-btn" class="btn btn-primary">Today's Daily Seed</button>
+        <form id="seed-form" class="seed-form">
+          <label for="seed-input">Custom seed</label>
+          <input
+            id="seed-input"
+            name="seed"
+            inputmode="numeric"
+            pattern="[0-9]+"
+            maxlength="18"
+            placeholder="42"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn">Play Seed</button>
+        </form>
+        <button type="button" id="fog-btn" class="btn" aria-pressed="true">Fog: On</button>
+        <button type="button" id="restart-btn" class="btn">Restart</button>
+        <button type="button" id="help-btn" class="btn">Help</button>
+      </section>
+
+      <main class="stage">
+        <div id="map" class="map" role="application" aria-label="Dungeon map"></div>
+
+        <div id="overlay" class="overlay hidden" role="dialog" aria-modal="true">
+          <div class="overlay-card">
+            <p id="overlay-kicker" class="eyebrow">Daily Dungeon</p>
+            <h2 id="overlay-title">Game Over</h2>
+            <p id="overlay-body">The dungeon claims another adventurer.</p>
+            <button type="button" id="overlay-btn" class="btn btn-primary">Retry</button>
+          </div>
+        </div>
+      </main>
+
+      <section class="log-panel" aria-live="polite">
+        <h2>Log</h2>
+        <ol id="log-lines" class="log-lines"></ol>
+      </section>
+
+      <nav class="dpad" aria-label="Move">
+        <button type="button" class="dpad-btn" data-dir="up" aria-label="Move up">▲</button>
+        <button type="button" class="dpad-btn" data-dir="left" aria-label="Move left">◀</button>
+        <button type="button" class="dpad-btn dpad-wait" data-dir="wait" aria-label="Wait">●</button>
+        <button type="button" class="dpad-btn" data-dir="right" aria-label="Move right">▶</button>
+        <button type="button" class="dpad-btn" data-dir="down" aria-label="Move down">▼</button>
+      </nav>
+
+      <p class="hint">Move with WASD, arrow keys, or the D-pad. Bump a monster to fight.</p>
+    </div>
+
+    <dialog id="help-dialog" class="help-dialog">
+      <form method="dialog" class="help-card">
+        <div class="help-head">
+          <h2>Help &amp; Legend</h2>
+          <button type="submit" class="btn" value="close">Close</button>
+        </div>
+        <ul class="legend">
+          <li><span class="swatch player">@</span> You</li>
+          <li><span class="swatch wall">#</span> Wall — blocks movement</li>
+          <li><span class="swatch floor">.</span> Floor</li>
+          <li><span class="swatch exit">E</span> Exit — descend to the next floor</li>
+          <li><span class="swatch monster">M</span> Monster — bump to attack</li>
+          <li><span class="swatch loot">L</span> Loot — gold or a healing potion</li>
+          <li><span class="swatch dim">.</span> Explored, currently out of sight</li>
+          <li><span class="swatch hidden-tile"> </span> Unexplored</li>
+        </ul>
+        <div class="help-copy">
+          <p>Each floor is generated by <code>dungeon.sh</code> from a numeric seed. Today's Daily Dungeon uses the UTC date as <code>YYYYMMDD</code>.</p>
+          <p>Fog of war lights tiles near you, dims tiles you have already seen, and hides the rest. Toggle Fog off for a full-map demo.</p>
+          <p>Combat is turn-based: you strike first, and a surviving monster hits back. Reach the exit to keep your HP, gold, and score.</p>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="/game.js"></script>
+  </body>
+</html>
