@@ -1,12 +1,12 @@
 // Daily Dungeon browser game.
 // The server asks dungeon.sh for a 40x20 map; this file handles play.
 //
-// The 800 map tiles stay in the DOM after a floor loads. A persistent player
-// sprite slides from tile to tile with CSS transforms, so movement can animate
-// instead of teleporting. 2D skin zooms a camera onto that sprite. 3D skin
-// hands the same grid to renderer3d.js.
+// Terminal and 2D skins still draw the DOM map. 3D skin hands the same grid
+// to renderer3d.js. Combat, chase AI, loot, and fog live here so every skin
+// plays by the same rules.
 
 import { createDungeon3D } from '/renderer3d.js';
+import { sfx, unlockAudio, setMuted, isMuted } from '/sfx.js';
 
 const WIDTH = 40;
 const HEIGHT = 20;
@@ -17,12 +17,11 @@ const MONSTER_HP = 6;
 const MONSTER_DAMAGE = 2;
 const KILL_SCORE = 10;
 const POTION_HEAL = 6;
-const LOG_LIMIT = 3;
+const LOG_LIMIT = 4;
+const CRIT_CHANCE = 0.18;
 
-// How long one step / bump / attack animation lasts.
 const MOVE_MS = 140;
 const BUMP_MS = 160;
-// Keep at most two waiting steps so held keys stay responsive without lag.
 const QUEUE_LIMIT = 2;
 
 const DIRS = {
@@ -63,6 +62,7 @@ const els = {
   playerBody: document.getElementById('player-body'),
   view3d: document.getElementById('view3d'),
   webglFallback: document.getElementById('webgl-fallback'),
+  fxLayer: document.getElementById('fx-layer'),
   hpFill: document.getElementById('hp-fill'),
   hpText: document.getElementById('hp-text'),
   floorText: document.getElementById('floor-text'),
@@ -77,8 +77,11 @@ const els = {
   overlayBtn: document.getElementById('overlay-btn'),
   fogBtn: document.getElementById('fog-btn'),
   skinBtn: document.getElementById('skin-btn'),
+  muteBtn: document.getElementById('mute-btn'),
   helpDialog: document.getElementById('help-dialog'),
   seedInput: document.getElementById('seed-input'),
+  joystick: document.getElementById('joystick'),
+  joystickKnob: document.getElementById('joystick-knob'),
 };
 
 const state = {
@@ -86,20 +89,20 @@ const state = {
   floor: 1,
   grid: [],
   player: { x: 0, y: 0 },
+  facing: 'down',
   hp: MAX_HP,
   gold: 0,
   score: 0,
   monsters: {},
   explored: new Set(),
   fogEnabled: true,
-  skin: 'terminal',
+  skin: '3d',
   log: [],
   busy: false,
   gameOver: false,
   tileEls: [],
 };
 
-// Keyboard / D-pad input is queued so a step can finish sliding before the next one.
 const input = {
   queue: [],
   held: [],
@@ -120,6 +123,15 @@ function is3D() {
   return state.skin === '3d';
 }
 
+function monsterStats(floor) {
+  const extra = Math.max(0, floor - 1);
+  return {
+    hp: MONSTER_HP + extra * 2,
+    maxHp: MONSTER_HP + extra * 2,
+    damage: MONSTER_DAMAGE + Math.ceil(extra / 1),
+  };
+}
+
 function worldSnapshot() {
   return {
     grid: state.grid,
@@ -132,11 +144,8 @@ function worldSnapshot() {
 
 function sync3D({ rebuild } = { rebuild: false }) {
   if (!is3D() || !state.grid.length) return;
-  if (rebuild) {
-    dungeon3d.loadFloor(worldSnapshot());
-  } else {
-    dungeon3d.syncWorld(worldSnapshot());
-  }
+  if (rebuild) dungeon3d.loadFloor(worldSnapshot());
+  else dungeon3d.syncWorld(worldSnapshot());
 }
 
 function tileKey(x, y) {
@@ -160,7 +169,6 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Same inputs always produce the same loot, so a seed is replayable.
 function hashString(text) {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i += 1) {
@@ -172,17 +180,13 @@ function hashString(text) {
 
 function lootForTile(x, y) {
   const roll = hashString(`${state.seed}:${state.floor}:${x}:${y}`);
-  if (roll % 2 === 0) {
-    return { kind: 'gold', gold: 5 + (roll % 16) };
-  }
+  if (roll % 2 === 0) return { kind: 'gold', gold: 5 + (roll % 16) };
   return { kind: 'potion', heal: POTION_HEAL };
 }
 
 function addLog(message) {
   state.log.push(message);
-  if (state.log.length > LOG_LIMIT) {
-    state.log.shift();
-  }
+  if (state.log.length > LOG_LIMIT) state.log.shift();
   renderLog();
 }
 
@@ -199,9 +203,7 @@ function isVisible(x, y) {
 function revealAroundPlayer() {
   for (let y = 0; y < HEIGHT; y += 1) {
     for (let x = 0; x < WIDTH; x += 1) {
-      if (inSight(x, y)) {
-        state.explored.add(tileKey(x, y));
-      }
+      if (inSight(x, y)) state.explored.add(tileKey(x, y));
     }
   }
 }
@@ -231,6 +233,8 @@ function renderHud() {
   els.fogBtn.setAttribute('aria-pressed', String(state.fogEnabled));
   els.skinBtn.textContent = SKIN_LABELS[state.skin];
   els.skinBtn.setAttribute('aria-pressed', String(state.skin !== 'terminal'));
+  els.muteBtn.textContent = isMuted() ? 'Sound: Off' : 'Sound: On';
+  els.muteBtn.setAttribute('aria-pressed', String(isMuted()));
 }
 
 function renderLog() {
@@ -244,15 +248,10 @@ function applySkinClasses() {
   els.viewport.classList.toggle('zoomed', is2D());
   els.viewport.classList.toggle('fog-on', state.fogEnabled);
   dungeon3d.setActive(is3D());
-  if (is3D() && !dungeon3d.available) {
-    els.webglFallback.classList.remove('hidden');
-  } else {
-    els.webglFallback.classList.add('hidden');
-  }
+  if (is3D() && !dungeon3d.available) els.webglFallback.classList.remove('hidden');
+  else els.webglFallback.classList.add('hidden');
 }
 
-// The player is drawn as a sprite on top of the tiles, so a tile never has to
-// become "the player". That lets the sprite slide while the floor stays put.
 function tileKind(symbol) {
   if (symbol === '#') return 'wall';
   if (symbol === 'E') return 'exit';
@@ -286,13 +285,11 @@ function updateTile(x, y) {
   const key = tileKey(x, y);
   const visible = isVisible(x, y);
   const explored = state.explored.has(key) || !state.fogEnabled;
-
   if (!explored) {
     el.className = 'tile unseen';
     el.textContent = '';
     return;
   }
-
   const symbol = tileAt(x, y);
   const fogClass = visible ? 'visible' : 'explored';
   el.className = `tile ${tileKind(symbol)} ${fogClass}`;
@@ -300,13 +297,9 @@ function updateTile(x, y) {
 }
 
 function updateAllTiles() {
-  if (state.tileEls.length !== HEIGHT) {
-    buildMapTiles();
-  }
+  if (state.tileEls.length !== HEIGHT) buildMapTiles();
   for (let y = 0; y < HEIGHT; y += 1) {
-    for (let x = 0; x < WIDTH; x += 1) {
-      updateTile(x, y);
-    }
+    for (let x = 0; x < WIDTH; x += 1) updateTile(x, y);
   }
 }
 
@@ -317,7 +310,6 @@ function syncMetrics() {
   els.playerSprite.style.height = `${size}px`;
 }
 
-// Place the sprite on a tile. animate=true lets CSS transition the transform.
 function placePlayer(animate) {
   const size = tileSize();
   const x = state.player.x * size;
@@ -328,15 +320,12 @@ function placePlayer(animate) {
   els.torch.style.transform = `translate(${x}px, ${y}px)`;
 }
 
-// Dungeon skin: keep the player near the middle of the viewport, but never
-// pan past the edges of the 40x20 map. Terminal skin shows the whole map.
 function placeCamera(animate) {
   if (!is2D()) {
     els.camera.style.transition = 'none';
     els.camera.style.transform = 'translate(0px, 0px)';
     return;
   }
-
   const tile = tileSize();
   const viewW = els.viewport.clientWidth;
   const viewH = els.viewport.clientHeight;
@@ -344,22 +333,12 @@ function placeCamera(animate) {
   const mapH = HEIGHT * tile;
   const playerCX = (state.player.x + 0.5) * tile;
   const playerCY = (state.player.y + 0.5) * tile;
-
   let x = viewW / 2 - playerCX;
   let y = viewH / 2 - playerCY;
-
-  if (mapW <= viewW) {
-    x = (viewW - mapW) / 2;
-  } else {
-    x = Math.min(0, Math.max(viewW - mapW, x));
-  }
-
-  if (mapH <= viewH) {
-    y = (viewH - mapH) / 2;
-  } else {
-    y = Math.min(0, Math.max(viewH - mapH, y));
-  }
-
+  if (mapW <= viewW) x = (viewW - mapW) / 2;
+  else x = Math.min(0, Math.max(viewW - mapW, x));
+  if (mapH <= viewH) y = (viewH - mapH) / 2;
+  else y = Math.min(0, Math.max(viewH - mapH, y));
   els.camera.style.transition = animate ? '' : 'none';
   els.camera.style.transform = `translate(${x}px, ${y}px)`;
 }
@@ -395,25 +374,64 @@ function cloneGrid(grid) {
   return grid.slice();
 }
 
-function indexMonsters(grid) {
+function indexMonsters(grid, floor) {
+  const stats = monsterStats(floor);
   const monsters = {};
   for (let y = 0; y < HEIGHT; y += 1) {
     for (let x = 0; x < WIDTH; x += 1) {
       if (grid[y][x] === 'M') {
-        monsters[tileKey(x, y)] = { hp: MONSTER_HP };
+        monsters[tileKey(x, y)] = { hp: stats.hp, maxHp: stats.maxHp, damage: stats.damage };
       }
     }
   }
   return monsters;
 }
 
+function floatText(text, x, y, kind) {
+  const node = document.createElement('div');
+  node.className = `float-num ${kind}`;
+  node.textContent = text;
+  let px = 0;
+  let py = 0;
+  if (is3D() && dungeon3d.available) {
+    const projected = dungeon3d.projectTile(x, y);
+    if (projected) {
+      px = projected.x;
+      py = projected.y;
+    }
+  } else {
+    const size = tileSize();
+    const cam = els.camera.getBoundingClientRect();
+    const view = els.viewport.getBoundingClientRect();
+    px = cam.left - view.left + (x + 0.5) * size;
+    py = cam.top - view.top + y * size;
+  }
+  node.style.left = `${px}px`;
+  node.style.top = `${py}px`;
+  els.fxLayer.appendChild(node);
+  setTimeout(() => node.remove(), 800);
+}
+
+function endRunIfDead() {
+  if (state.hp > 0) return false;
+  state.hp = 0;
+  state.gameOver = true;
+  addLog('You collapse in the dark.');
+  showOverlay({
+    kicker: 'Run ended',
+    title: 'Game Over',
+    body: `Score ${state.score} · Gold ${state.gold} · Floor ${state.floor}`,
+    button: 'Retry',
+    onClick: () => startRun(state.seed),
+  });
+  return true;
+}
+
 async function fetchFloor(seed, floor) {
   const params = new URLSearchParams({ seed, floor: String(floor) });
   const response = await fetch(`/api/dungeon?${params}`);
   const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.error || 'Could not load dungeon');
-  }
+  if (!response.ok) throw new Error(data.error || 'Could not load dungeon');
   return data;
 }
 
@@ -422,22 +440,20 @@ async function loadFloor(seed, floor, { resetRun }) {
   input.queue = [];
   try {
     const dungeon = await fetchFloor(seed, floor);
-
     state.seed = dungeon.seed;
     state.floor = dungeon.floor;
     state.grid = cloneGrid(dungeon.grid);
     state.player = { x: dungeon.start.x, y: dungeon.start.y };
-    state.monsters = indexMonsters(state.grid);
+    state.facing = 'down';
+    state.monsters = indexMonsters(state.grid, state.floor);
     state.explored = new Set();
     state.gameOver = false;
-
     if (resetRun) {
       state.hp = MAX_HP;
       state.gold = 0;
       state.score = 0;
       state.log = [];
     }
-
     setTile(state.player.x, state.player.y, '.');
     revealAroundPlayer();
     hideOverlay();
@@ -460,54 +476,145 @@ async function startRun(seed) {
   }
 }
 
+function adjacentDirs() {
+  return Object.entries(DIRS)
+    .map(([name, dir]) => ({
+      name,
+      x: state.player.x + dir.x,
+      y: state.player.y + dir.y,
+    }))
+    .filter((tile) => inBounds(tile.x, tile.y) && tileAt(tile.x, tile.y) === 'M');
+}
+
 function fight(x, y) {
   const monster = monsterAt(x, y);
-  monster.hp -= PLAYER_DAMAGE;
-  addLog(`You hit the monster for ${PLAYER_DAMAGE}.`);
+  const crit = hashString(`${state.seed}:${state.floor}:${x}:${y}:${state.hp}:${monster.hp}`) % 100 < CRIT_CHANCE * 100;
+  const damage = crit ? PLAYER_DAMAGE + 2 : PLAYER_DAMAGE;
+  monster.hp -= damage;
+  sfx.slash();
+  sfx.clang();
+  floatText(crit ? 'CRIT' : `-${damage}`, x, y, crit ? 'crit' : 'hit');
+  if (crit) floatText(`-${damage}`, x, y, 'hit');
+  addLog(crit ? `Critical hit for ${damage}!` : `You hit the monster for ${damage}.`);
 
   if (monster.hp <= 0) {
     delete state.monsters[tileKey(x, y)];
     setTile(x, y, '.');
     state.score += KILL_SCORE;
     addLog(`Monster defeated. +${KILL_SCORE} score.`);
-    return;
+    return { killed: true, countered: false };
   }
 
-  state.hp -= MONSTER_DAMAGE;
-  addLog(`The monster hits back for ${MONSTER_DAMAGE}.`);
-  if (state.hp <= 0) {
-    state.hp = 0;
-    state.gameOver = true;
-    addLog('You collapse in the dark.');
-    showOverlay({
-      kicker: 'Run ended',
-      title: 'Game Over',
-      body: `Score ${state.score} · Gold ${state.gold} · Floor ${state.floor}`,
-      button: 'Retry',
-      onClick: () => startRun(state.seed),
-    });
-  }
+  state.hp -= monster.damage;
+  sfx.hit();
+  floatText(`-${monster.damage}`, state.player.x, state.player.y, 'hurt');
+  addLog(`The monster hits back for ${monster.damage}.`);
+  if (is3D()) dungeon3d.shake(0.1);
+  endRunIfDead();
+  return { killed: false, countered: true };
 }
 
 function collectLoot(x, y) {
   const loot = lootForTile(x, y);
   setTile(x, y, '.');
+  if (is3D()) dungeon3d.playLoot(x, y);
   if (loot.kind === 'gold') {
     state.gold += loot.gold;
     state.score += loot.gold;
+    sfx.gold();
+    floatText(`+${loot.gold}`, x, y, 'loot');
     addLog(`You pick up ${loot.gold} gold.`);
     return;
   }
-
   const before = state.hp;
   state.hp = Math.min(MAX_HP, state.hp + loot.heal);
+  sfx.potion();
+  floatText(`+${state.hp - before} HP`, x, y, 'heal');
   addLog(`You drink a potion. HP ${before} → ${state.hp}.`);
+}
+
+function canMonsterEnter(x, y) {
+  if (!inBounds(x, y)) return false;
+  if (x === state.player.x && y === state.player.y) return false;
+  const tile = tileAt(x, y);
+  return tile === '.' || tile === 'S';
+}
+
+function chaseTarget(mx, my) {
+  const dx = Math.sign(state.player.x - mx);
+  const dy = Math.sign(state.player.y - my);
+  const prefer = Math.abs(state.player.x - mx) >= Math.abs(state.player.y - my)
+    ? [{ x: dx, y: 0 }, { x: 0, y: dy }]
+    : [{ x: 0, y: dy }, { x: dx, y: 0 }];
+  for (const step of prefer) {
+    if (!step.x && !step.y) continue;
+    const nx = mx + step.x;
+    const ny = my + step.y;
+    if (canMonsterEnter(nx, ny)) return { x: nx, y: ny };
+  }
+  return null;
+}
+
+function isAdjacentToPlayer(x, y) {
+  return Math.abs(x - state.player.x) + Math.abs(y - state.player.y) === 1;
+}
+
+async function monsterTurn(skipKey) {
+  if (state.gameOver) return;
+  const entries = Object.entries(state.monsters)
+    .map(([key, monster]) => {
+      const [x, y] = key.split(',').map(Number);
+      return { key, monster, x, y };
+    })
+    .filter((item) => item.key !== skipKey && inSight(item.x, item.y))
+    .sort((a, b) => {
+      const da = Math.abs(a.x - state.player.x) + Math.abs(a.y - state.player.y);
+      const db = Math.abs(b.x - state.player.x) + Math.abs(b.y - state.player.y);
+      return da - db;
+    });
+
+  const moves = [];
+  for (const item of entries) {
+    if (state.gameOver) break;
+    if (isAdjacentToPlayer(item.x, item.y)) {
+      state.hp -= item.monster.damage;
+      sfx.hit();
+      floatText(`-${item.monster.damage}`, state.player.x, state.player.y, 'hurt');
+      addLog(`A monster hits you for ${item.monster.damage}.`);
+      if (is3D()) dungeon3d.shake(0.09);
+      endRunIfDead();
+      continue;
+    }
+    const dest = chaseTarget(item.x, item.y);
+    if (!dest) continue;
+    setTile(item.x, item.y, '.');
+    setTile(dest.x, dest.y, 'M');
+    delete state.monsters[item.key];
+    state.monsters[tileKey(dest.x, dest.y)] = item.monster;
+    moves.push({ from: { x: item.x, y: item.y }, to: dest });
+  }
+
+  if (moves.length) {
+    updateAllTiles();
+    if (is3D()) {
+      await dungeon3d.playMonsterMoves(moves);
+      sync3D({ rebuild: false });
+    } else {
+      placePlayer(false);
+    }
+  } else {
+    renderHud();
+    updateAllTiles();
+    sync3D({ rebuild: false });
+  }
+  renderHud();
 }
 
 async function descend() {
   const nextFloor = state.floor + 1;
   state.busy = true;
   input.queue = [];
+  sfx.descend();
   showOverlay({
     kicker: `Floor ${state.floor} cleared`,
     title: `Descending to Floor ${nextFloor}`,
@@ -518,12 +625,10 @@ async function descend() {
   addLog(`You found the exit. Descending to Floor ${nextFloor}...`);
   renderHud();
   renderLog();
-
   await wait(900);
   await loadFloor(state.seed, nextFloor, { resetRun: false });
 }
 
-// Restart a CSS animation even if the same class is already on the element.
 function replayClass(el, className) {
   el.classList.remove(className);
   void el.offsetWidth;
@@ -531,6 +636,7 @@ function replayClass(el, className) {
 }
 
 async function playStep(from, to, dirName) {
+  sfx.step();
   if (is3D()) {
     await dungeon3d.playMove(from, to, dirName);
     return;
@@ -541,6 +647,7 @@ async function playStep(from, to, dirName) {
 }
 
 async function playBump(dirName) {
+  sfx.bump();
   if (is3D()) {
     await dungeon3d.playBump(dirName);
     return;
@@ -565,11 +672,25 @@ async function playAttack(dirName, x, y) {
   monsterTile.classList.remove('hit');
 }
 
-async function tryMove(dirName) {
-  if (state.busy || state.gameOver || !DIRS[dirName]) {
-    return;
-  }
+async function tryAttack(dirName) {
+  const dir = DIRS[dirName];
+  if (!dir) return false;
+  const x = state.player.x + dir.x;
+  const y = state.player.y + dir.y;
+  if (!inBounds(x, y) || tileAt(x, y) !== 'M') return false;
+  state.facing = dirName;
+  await playAttack(dirName, x, y);
+  const result = fight(x, y);
+  revealAroundPlayer();
+  renderWorld({ snapActors: true });
+  sync3D({ rebuild: false });
+  if (!state.gameOver) await monsterTurn(result.killed ? null : tileKey(x, y));
+  return true;
+}
 
+async function tryMove(dirName) {
+  if (state.busy || state.gameOver || !DIRS[dirName]) return;
+  state.facing = dirName;
   const dir = DIRS[dirName];
   const nextX = state.player.x + dir.x;
   const nextY = state.player.y + dir.y;
@@ -578,24 +699,18 @@ async function tryMove(dirName) {
     addLog('A wall blocks the way.');
     renderHud();
     await playBump(dirName);
+    await monsterTurn();
     return;
   }
 
   if (tileAt(nextX, nextY) === 'M') {
-    await playAttack(dirName, nextX, nextY);
-    fight(nextX, nextY);
-    revealAroundPlayer();
-    renderWorld({ snapActors: true });
-    sync3D({ rebuild: false });
+    await tryAttack(dirName);
     return;
   }
 
   const from = { x: state.player.x, y: state.player.y };
   state.player = { x: nextX, y: nextY };
-
-  if (tileAt(nextX, nextY) === 'L') {
-    collectLoot(nextX, nextY);
-  }
+  if (tileAt(nextX, nextY) === 'L') collectLoot(nextX, nextY);
 
   revealAroundPlayer();
   renderHud();
@@ -607,16 +722,31 @@ async function tryMove(dirName) {
 
   if (tileAt(nextX, nextY) === 'E') {
     await descend();
+    return;
   }
+  await monsterTurn();
+}
+
+async function tryWait() {
+  if (state.busy || state.gameOver) return;
+  addLog('You wait and listen.');
+  await monsterTurn();
+}
+
+function attackNearest() {
+  const facingHit = adjacentDirs().find((tile) => tile.name === state.facing);
+  const target = facingHit || adjacentDirs()[0];
+  if (!target) {
+    addLog('No monster is close enough to strike.');
+    return;
+  }
+  enqueueMove(target.name);
 }
 
 function enqueueMove(dirName) {
   if (!DIRS[dirName] || state.gameOver) return;
-  if (input.queue.length >= QUEUE_LIMIT) {
-    input.queue[input.queue.length - 1] = dirName;
-  } else {
-    input.queue.push(dirName);
-  }
+  if (input.queue.length >= QUEUE_LIMIT) input.queue[input.queue.length - 1] = dirName;
+  else input.queue.push(dirName);
   pumpMoves();
 }
 
@@ -630,17 +760,13 @@ async function pumpMoves() {
   if (input.animating || state.busy || state.gameOver) return;
   const dirName = nextQueuedDir();
   if (!dirName) return;
-
   input.animating = true;
   try {
     await tryMove(dirName);
   } finally {
     input.animating = false;
   }
-
-  if (!state.busy && !state.gameOver && (input.queue.length || input.held.length)) {
-    pumpMoves();
-  }
+  if (!state.busy && !state.gameOver && (input.queue.length || input.held.length)) pumpMoves();
 }
 
 function rememberHeld(dirName) {
@@ -661,7 +787,62 @@ function refreshLayout() {
   if (is3D()) dungeon3d.resize();
 }
 
+function bindJoystick() {
+  const stick = els.joystick;
+  const knob = els.joystickKnob;
+  if (!stick || !knob) return;
+  let activeId = null;
+
+  function setKnob(dx, dy) {
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+  }
+
+  function dirFromDelta(dx, dy) {
+    if (Math.hypot(dx, dy) < 16) return null;
+    return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+  }
+
+  stick.addEventListener('pointerdown', (event) => {
+    unlockAudio();
+    activeId = event.pointerId;
+    stick.setPointerCapture(event.pointerId);
+    const rect = stick.getBoundingClientRect();
+    const dx = event.clientX - (rect.left + rect.width / 2);
+    const dy = event.clientY - (rect.top + rect.height / 2);
+    setKnob(Math.max(-28, Math.min(28, dx)), Math.max(-28, Math.min(28, dy)));
+    const dir = dirFromDelta(dx, dy);
+    if (dir) {
+      rememberHeld(dir);
+      enqueueMove(dir);
+    }
+  });
+
+  stick.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== activeId) return;
+    const rect = stick.getBoundingClientRect();
+    const dx = event.clientX - (rect.left + rect.width / 2);
+    const dy = event.clientY - (rect.top + rect.height / 2);
+    setKnob(Math.max(-28, Math.min(28, dx)), Math.max(-28, Math.min(28, dy)));
+    const dir = dirFromDelta(dx, dy);
+    input.held = dir ? [dir] : [];
+    if (dir) enqueueMove(dir);
+  });
+
+  function endStick(event) {
+    if (event.pointerId !== activeId) return;
+    activeId = null;
+    input.held = [];
+    setKnob(0, 0);
+  }
+  stick.addEventListener('pointerup', endStick);
+  stick.addEventListener('pointercancel', endStick);
+}
+
 function bindControls() {
+  const unlock = () => unlockAudio();
+  window.addEventListener('pointerdown', unlock, { once: true });
+  window.addEventListener('keydown', unlock, { once: true });
+
   document.getElementById('daily-btn').addEventListener('click', async () => {
     const response = await fetch('/api/dungeon');
     const data = await response.json();
@@ -690,6 +871,12 @@ function bindControls() {
     sync3D({ rebuild: is3D() });
   });
 
+  els.muteBtn.addEventListener('click', () => {
+    unlockAudio();
+    setMuted(!isMuted());
+    renderHud();
+  });
+
   document.getElementById('restart-btn').addEventListener('click', () => {
     startRun(state.seed);
   });
@@ -698,23 +885,41 @@ function bindControls() {
     els.helpDialog.showModal();
   });
 
+  document.getElementById('attack-btn').addEventListener('click', () => {
+    unlockAudio();
+    attackNearest();
+  });
+  document.getElementById('wait-btn').addEventListener('click', () => {
+    unlockAudio();
+    tryWait();
+  });
+
   document.querySelector('.dpad').addEventListener('pointerdown', (event) => {
     const button = event.target.closest('[data-dir]');
     if (!button) return;
     event.preventDefault();
     const dir = button.getAttribute('data-dir');
     if (dir === 'wait') {
-      addLog('You wait and listen.');
+      tryWait();
       return;
     }
     enqueueMove(dir);
   });
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      if (!event.repeat) attackNearest();
+      return;
+    }
+    if (event.key === '.' || event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) tryWait();
+      return;
+    }
     const dir = KEY_DIRS[event.key];
     if (!dir) return;
     event.preventDefault();
-    // Ignore the browser's key-repeat; held movement is driven by our own queue.
     if (event.repeat) return;
     rememberHeld(dir);
     enqueueMove(dir);
@@ -727,6 +932,7 @@ function bindControls() {
   });
 
   window.addEventListener('resize', refreshLayout);
+  bindJoystick();
 }
 
 async function boot() {
