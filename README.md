@@ -26,7 +26,7 @@ bash dungeon.sh 42
 ## Play
 
 - Move `@` with arrow keys, WASD, or the on-screen D-pad. The player sprite slides from tile to tile.
-- `Skin: Terminal` shows the whole 40×20 map. `Skin: Dungeon` zooms in on the art tiles and follows the player.
+- The Skin button cycles `Terminal → 2D → 3D`. Terminal shows the whole 40×20 map. 2D zooms in on the art tiles. 3D builds a Three.js dungeon from the same `dungeon.sh` grid.
 - `#` walls block movement.
 - Fog of war hides unexplored tiles, dims tiles you have already seen, and lights tiles near you. Toggle Fog off for a full-map demo.
 - Bump `M` to fight. You strike first; a surviving monster hits back.
@@ -84,7 +84,8 @@ dungeon.sh          # seeded Bash map generator (source of truth)
 server.js           # Express server: API + static files
 src/dungeon.js      # runs dungeon.sh and parses the map
 src/seeds.js        # daily seed, validation, per-floor seeds
-public/             # browser game (HTML, CSS, JS)
+public/             # browser game (HTML, CSS, JS, 3D renderer)
+public/renderer3d.js  # Three.js dungeon, knight walk cycle, follow camera
 tests/              # generator and API tests
 Dockerfile
 .github/workflows/ci.yml

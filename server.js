@@ -51,6 +51,20 @@ function createApp() {
     }
   });
 
+  // Serve Three.js from node_modules so Skin: 3D works offline, in Docker, and in CI
+  // without a CDN or a frontend bundler. three.module.js imports ./three.core.js.
+  app.use(
+    '/vendor/three',
+    express.static(path.join(__dirname, 'node_modules/three/build'), {
+      fallthrough: false,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('.js')) {
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        }
+      },
+    })
+  );
+
   app.use(express.static(path.join(__dirname, 'public')));
 
   return app;

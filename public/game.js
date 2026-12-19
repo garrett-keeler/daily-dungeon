@@ -3,7 +3,10 @@
 //
 // The 800 map tiles stay in the DOM after a floor loads. A persistent player
 // sprite slides from tile to tile with CSS transforms, so movement can animate
-// instead of teleporting. Dungeon skin zooms a camera onto that sprite.
+// instead of teleporting. 2D skin zooms a camera onto that sprite. 3D skin
+// hands the same grid to renderer3d.js.
+
+import { createDungeon3D } from '/renderer3d.js';
 
 const WIDTH = 40;
 const HEIGHT = 20;
@@ -44,6 +47,13 @@ const KEY_DIRS = {
   D: 'right',
 };
 
+const SKINS = ['terminal', '2d', '3d'];
+const SKIN_LABELS = {
+  terminal: 'Skin: Terminal',
+  '2d': 'Skin: 2D',
+  '3d': 'Skin: 3D',
+};
+
 const els = {
   viewport: document.getElementById('viewport'),
   camera: document.getElementById('camera'),
@@ -51,6 +61,8 @@ const els = {
   torch: document.getElementById('torch'),
   playerSprite: document.getElementById('player-sprite'),
   playerBody: document.getElementById('player-body'),
+  view3d: document.getElementById('view3d'),
+  webglFallback: document.getElementById('webgl-fallback'),
   hpFill: document.getElementById('hp-fill'),
   hpText: document.getElementById('hp-text'),
   floorText: document.getElementById('floor-text'),
@@ -80,7 +92,7 @@ const state = {
   monsters: {},
   explored: new Set(),
   fogEnabled: true,
-  dungeonSkin: false,
+  skin: 'terminal',
   log: [],
   busy: false,
   gameOver: false,
@@ -93,6 +105,39 @@ const input = {
   held: [],
   animating: false,
 };
+
+const dungeon3d = createDungeon3D({
+  viewport: els.viewport,
+  canvas: els.view3d,
+  fallback: els.webglFallback,
+});
+
+function is2D() {
+  return state.skin === '2d';
+}
+
+function is3D() {
+  return state.skin === '3d';
+}
+
+function worldSnapshot() {
+  return {
+    grid: state.grid,
+    player: { x: state.player.x, y: state.player.y },
+    monsters: state.monsters,
+    explored: state.explored,
+    fogEnabled: state.fogEnabled,
+  };
+}
+
+function sync3D({ rebuild } = { rebuild: false }) {
+  if (!is3D() || !state.grid.length) return;
+  if (rebuild) {
+    dungeon3d.loadFloor(worldSnapshot());
+  } else {
+    dungeon3d.syncWorld(worldSnapshot());
+  }
+}
 
 function tileKey(x, y) {
   return `${x},${y}`;
@@ -184,8 +229,8 @@ function renderHud() {
   els.seedText.textContent = state.seed || '—';
   els.fogBtn.textContent = state.fogEnabled ? 'Fog: On' : 'Fog: Off';
   els.fogBtn.setAttribute('aria-pressed', String(state.fogEnabled));
-  els.skinBtn.textContent = state.dungeonSkin ? 'Skin: Dungeon' : 'Skin: Terminal';
-  els.skinBtn.setAttribute('aria-pressed', String(state.dungeonSkin));
+  els.skinBtn.textContent = SKIN_LABELS[state.skin];
+  els.skinBtn.setAttribute('aria-pressed', String(state.skin !== 'terminal'));
 }
 
 function renderLog() {
@@ -193,10 +238,17 @@ function renderLog() {
 }
 
 function applySkinClasses() {
-  els.map.classList.toggle('skin-dungeon', state.dungeonSkin);
-  els.viewport.classList.toggle('skin-dungeon', state.dungeonSkin);
-  els.viewport.classList.toggle('zoomed', state.dungeonSkin);
+  els.map.classList.toggle('skin-dungeon', is2D());
+  els.viewport.classList.toggle('skin-dungeon', is2D());
+  els.viewport.classList.toggle('skin-3d', is3D());
+  els.viewport.classList.toggle('zoomed', is2D());
   els.viewport.classList.toggle('fog-on', state.fogEnabled);
+  dungeon3d.setActive(is3D());
+  if (is3D() && !dungeon3d.available) {
+    els.webglFallback.classList.remove('hidden');
+  } else {
+    els.webglFallback.classList.add('hidden');
+  }
 }
 
 // The player is drawn as a sprite on top of the tiles, so a tile never has to
@@ -279,7 +331,7 @@ function placePlayer(animate) {
 // Dungeon skin: keep the player near the middle of the viewport, but never
 // pan past the edges of the 40x20 map. Terminal skin shows the whole map.
 function placeCamera(animate) {
-  if (!state.dungeonSkin) {
+  if (!is2D()) {
     els.camera.style.transition = 'none';
     els.camera.style.transform = 'translate(0px, 0px)';
     return;
@@ -319,6 +371,10 @@ function renderWorld({ snapActors }) {
   syncMetrics();
   placePlayer(!snapActors);
   placeCamera(!snapActors);
+  if (is3D()) {
+    dungeon3d.resize();
+    sync3D({ rebuild: false });
+  }
   renderLog();
 }
 
@@ -388,6 +444,7 @@ async function loadFloor(seed, floor, { resetRun }) {
     addLog(`Entered Floor ${state.floor} (map seed ${dungeon.floorSeed}).`);
     buildMapTiles();
     renderWorld({ snapActors: true });
+    sync3D({ rebuild: true });
   } finally {
     state.busy = false;
   }
@@ -473,19 +530,33 @@ function replayClass(el, className) {
   el.classList.add(className);
 }
 
-async function playStep() {
+async function playStep(from, to, dirName) {
+  if (is3D()) {
+    await dungeon3d.playMove(from, to, dirName);
+    return;
+  }
   replayClass(els.playerSprite, 'stepping');
   await wait(MOVE_MS);
   els.playerSprite.classList.remove('stepping');
 }
 
 async function playBump(dirName) {
+  if (is3D()) {
+    await dungeon3d.playBump(dirName);
+    return;
+  }
   replayClass(els.playerSprite, `bump-${dirName}`);
   await wait(BUMP_MS);
   els.playerSprite.classList.remove(`bump-${dirName}`);
 }
 
 async function playAttack(dirName, x, y) {
+  if (is3D()) {
+    const monster = monsterAt(x, y);
+    const killed = Boolean(monster) && monster.hp - PLAYER_DAMAGE <= 0;
+    await dungeon3d.playAttack(dirName, x, y, { killed });
+    return;
+  }
   const monsterTile = state.tileEls[y][x];
   replayClass(els.playerSprite, `lunge-${dirName}`);
   replayClass(monsterTile, 'hit');
@@ -515,9 +586,11 @@ async function tryMove(dirName) {
     fight(nextX, nextY);
     revealAroundPlayer();
     renderWorld({ snapActors: true });
+    sync3D({ rebuild: false });
     return;
   }
 
+  const from = { x: state.player.x, y: state.player.y };
   state.player = { x: nextX, y: nextY };
 
   if (tileAt(nextX, nextY) === 'L') {
@@ -529,7 +602,8 @@ async function tryMove(dirName) {
   updateAllTiles();
   placePlayer(true);
   placeCamera(true);
-  await playStep();
+  sync3D({ rebuild: false });
+  await playStep(from, { x: nextX, y: nextY }, dirName);
 
   if (tileAt(nextX, nextY) === 'E') {
     await descend();
@@ -584,6 +658,7 @@ function refreshLayout() {
   syncMetrics();
   placePlayer(false);
   placeCamera(false);
+  if (is3D()) dungeon3d.resize();
 }
 
 function bindControls() {
@@ -609,8 +684,10 @@ function bindControls() {
   });
 
   els.skinBtn.addEventListener('click', () => {
-    state.dungeonSkin = !state.dungeonSkin;
+    const index = SKINS.indexOf(state.skin);
+    state.skin = SKINS[(index + 1) % SKINS.length];
     renderWorld({ snapActors: true });
+    sync3D({ rebuild: is3D() });
   });
 
   document.getElementById('restart-btn').addEventListener('click', () => {
