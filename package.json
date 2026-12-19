@@ -1,0 +1,17 @@
+{
+  "name": "daily-dungeon",
+  "version": "0.2.0",
+  "description": "Daily Dungeon — a browser roguelike powered by dungeon.sh",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/generator.test.js tests/api.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
