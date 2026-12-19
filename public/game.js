@@ -49,6 +49,7 @@ const els = {
   overlayBody: document.getElementById('overlay-body'),
   overlayBtn: document.getElementById('overlay-btn'),
   fogBtn: document.getElementById('fog-btn'),
+  skinBtn: document.getElementById('skin-btn'),
   helpDialog: document.getElementById('help-dialog'),
   seedInput: document.getElementById('seed-input'),
 };
@@ -64,6 +65,7 @@ const state = {
   monsters: {},
   explored: new Set(),
   fogEnabled: true,
+  dungeonSkin: false,
   log: [],
   busy: false,
   gameOver: false,
@@ -149,6 +151,9 @@ function renderHud() {
   els.seedText.textContent = state.seed || '—';
   els.fogBtn.textContent = state.fogEnabled ? 'Fog: On' : 'Fog: Off';
   els.fogBtn.setAttribute('aria-pressed', String(state.fogEnabled));
+  els.map.classList.toggle('skin-dungeon', state.dungeonSkin);
+  els.skinBtn.textContent = state.dungeonSkin ? 'Skin: Dungeon' : 'Skin: Terminal';
+  els.skinBtn.setAttribute('aria-pressed', String(state.dungeonSkin));
 }
 
 function renderLog() {
@@ -400,6 +405,11 @@ function bindControls() {
   document.getElementById('fog-btn').addEventListener('click', () => {
     state.fogEnabled = !state.fogEnabled;
     render();
+  });
+
+    els.skinBtn.addEventListener('click', () => {
+    state.dungeonSkin = !state.dungeonSkin;
+    renderHud();
   });
 
   document.getElementById('restart-btn').addEventListener('click', () => {

@@ -442,3 +442,41 @@ h1 {
     --map-width: min(96vw, 860px);
   }
 }
+
+
+/* Dungeon art skin */
+.map.skin-dungeon .tile {
+  color: transparent;
+  text-shadow: none;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.map.skin-dungeon .tile.unseen {
+  background: #03050a;
+}
+
+.map.skin-dungeon .tile.wall {
+  background-image: url('/tiles/wall.png');
+}
+
+.map.skin-dungeon .tile.floor {
+  background-image: url('/tiles/floor.png');
+}
+
+.map.skin-dungeon .tile.player {
+  background-image: url('/tiles/player.png');
+}
+
+.map.skin-dungeon .tile.monster {
+  background-image: url('/tiles/monster.png');
+}
+
+.map.skin-dungeon .tile.loot {
+  background-image: url('/tiles/loot.png');
+}
+
+.map.skin-dungeon .tile.exit {
+  background-image: url('/tiles/exit.png');
+}
