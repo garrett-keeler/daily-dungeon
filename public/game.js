@@ -1,12 +1,20 @@
 // Daily Dungeon browser game.
 // The server asks dungeon.sh for a 40x20 map; this file handles play.
 //
-// Terminal and 2D skins still draw the DOM map. 3D skin hands the same grid
-// to renderer3d.js. Combat, chase AI, loot, and fog live here so every skin
-// plays by the same rules.
+// Terminal and 2D skins still step tile by tile. Skin: 3D runs a real-time
+// free-roam loop and writes integer tiles back with Math.round so cycling
+// 3D → Terminal → 2D stays in sync.
 
 import { createDungeon3D } from '/renderer3d.js';
 import { sfx, unlockAudio, setMuted, isMuted } from '/sfx.js';
+import {
+  PLAYER_RADIUS, MONSTER_RADIUS, PLAYER_SPEED, MONSTER_SPEED,
+  ATTACK_RANGE, ATTACK_ARC, ATTACK_COOLDOWN, ATTACK_HIT_AT,
+  MONSTER_MELEE, MONSTER_TELEGRAPH, MONSTER_ATTACK_COOLDOWN,
+  roundTile, integrateActor, resolveWalls, separateCircles,
+  inSight as inSight3d, hasLineOfSight, findPath, nearestWalkable,
+  inAttackArc, createMonsterActor, yawFromDir, angleDelta,
+} from '/action3d.js';
 
 const WIDTH = 40;
 const HEIGHT = 20;
@@ -106,7 +114,22 @@ const state = {
 const input = {
   queue: [],
   held: [],
+  keys: new Set(),
+  analog: { x: 0, y: 0 },
   animating: false,
+};
+
+const rt = {
+  running: false,
+  last: 0,
+  player: null,
+  monsters: [],
+  nextId: 1,
+  attackCd: 0,
+  slashT: 0,
+  slashHit: false,
+  lastTile: '',
+  lootLock: 0,
 };
 
 const dungeon3d = createDungeon3D({
@@ -132,11 +155,33 @@ function monsterStats(floor) {
   };
 }
 
+function hash2(x, y) {
+  let h = Math.imul(x + 19, 374761393) ^ Math.imul(y + 7, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return h >>> 0;
+}
+
+function actorList() {
+  return rt.monsters.filter((monster) => !monster.dead).map((monster) => ({
+    id: monster.id,
+    x: monster.x,
+    z: monster.z,
+    yaw: monster.yaw,
+    speed: monster.speed,
+    hp: monster.hp,
+    maxHp: monster.maxHp,
+    kind: monster.kind,
+    ai: monster.ai,
+    dead: monster.dead,
+  }));
+}
+
 function worldSnapshot() {
   return {
     grid: state.grid,
     player: { x: state.player.x, y: state.player.y },
     monsters: state.monsters,
+    actors: is3D() ? actorList() : null,
     explored: state.explored,
     fogEnabled: state.fogEnabled,
   };
@@ -394,7 +439,9 @@ function floatText(text, x, y, kind) {
   let px = 0;
   let py = 0;
   if (is3D() && dungeon3d.available) {
-    const projected = dungeon3d.projectTile(x, y);
+    const projected = dungeon3d.projectWorld
+      ? dungeon3d.projectWorld(x, y)
+      : dungeon3d.projectTile(Math.round(x), Math.round(y));
     if (projected) {
       px = projected.x;
       py = projected.y;
@@ -416,6 +463,7 @@ function endRunIfDead() {
   if (state.hp > 0) return false;
   state.hp = 0;
   state.gameOver = true;
+  stopRealtime();
   addLog('You collapse in the dark.');
   showOverlay({
     kicker: 'Run ended',
@@ -435,8 +483,354 @@ async function fetchFloor(seed, floor) {
   return data;
 }
 
+function bootRealtimeFromTiles() {
+  rt.player = {
+    x: state.player.x,
+    z: state.player.y,
+    vx: 0,
+    vz: 0,
+    yaw: 0,
+    yawTarget: 0,
+    speed: 0,
+  };
+  rt.monsters = [];
+  rt.nextId = 1;
+  rt.attackCd = 0;
+  rt.slashT = 0;
+  rt.slashHit = false;
+  rt.lastTile = tileKey(state.player.x, state.player.y);
+  Object.entries(state.monsters).forEach(([key, info]) => {
+    const [x, y] = key.split(',').map(Number);
+    const kind = hash2(x, y) % 2 === 0 ? 'skeleton' : 'goblin';
+    const actor = createMonsterActor(rt.nextId, x, y, info, kind);
+    rt.nextId += 1;
+    rt.monsters.push(actor);
+  });
+}
+
+function writeTilesFromRealtime() {
+  if (!rt.player) return;
+  const tile = nearestWalkable(state.grid, rt.player.x, rt.player.z);
+  state.player = { x: tile.x, y: tile.y };
+
+  for (let y = 0; y < HEIGHT; y += 1) {
+    for (let x = 0; x < WIDTH; x += 1) {
+      if (tileAt(x, y) === 'M') setTile(x, y, '.');
+    }
+  }
+
+  const nextMonsters = {};
+  const occupied = new Set([tileKey(state.player.x, state.player.y)]);
+  rt.monsters.forEach((monster) => {
+    if (monster.dead || monster.hp <= 0) return;
+    let spot = nearestWalkable(state.grid, monster.x, monster.z);
+    if (occupied.has(tileKey(spot.x, spot.y))) {
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]];
+      const alt = dirs
+        .map(([dx, dy]) => ({ x: spot.x + dx, y: spot.y + dy }))
+        .find((cell) => inBounds(cell.x, cell.y) && tileAt(cell.x, cell.y) !== '#' && !occupied.has(tileKey(cell.x, cell.y)));
+      if (alt) spot = alt;
+    }
+    occupied.add(tileKey(spot.x, spot.y));
+    monster.x = spot.x;
+    monster.z = spot.y;
+    setTile(spot.x, spot.y, 'M');
+    nextMonsters[tileKey(spot.x, spot.y)] = {
+      hp: monster.hp,
+      maxHp: monster.maxHp,
+      damage: monster.damage,
+    };
+  });
+  state.monsters = nextMonsters;
+}
+
+function syncRealtimeTiles() {
+  if (!rt.player) return false;
+  const tile = roundTile(rt.player.x, rt.player.z);
+  if (!inBounds(tile.x, tile.y) || tileAt(tile.x, tile.y) === '#') return false;
+  const key = tileKey(tile.x, tile.y);
+  const changed = key !== rt.lastTile;
+  state.player = { x: tile.x, y: tile.y };
+  if (changed) {
+    rt.lastTile = key;
+    revealAroundPlayer();
+    renderHud();
+    updateAllTiles();
+    placePlayer(false);
+    placeCamera(false);
+    sync3D({ rebuild: false });
+  }
+  return changed;
+}
+
+function wishFromInput() {
+  let x = input.analog.x;
+  let y = input.analog.y;
+  if (input.keys.has('left')) x -= 1;
+  if (input.keys.has('right')) x += 1;
+  if (input.keys.has('up')) y -= 1;
+  if (input.keys.has('down')) y += 1;
+  const len = Math.hypot(x, y);
+  if (len > 1) {
+    x /= len;
+    y /= len;
+  }
+  return { x, z: y };
+}
+
+function collectLoot3D(x, y) {
+  if (tileAt(x, y) !== 'L') return;
+  collectLoot(x, y);
+  dungeon3d.playLoot(x, y);
+  renderHud();
+  updateAllTiles();
+  sync3D({ rebuild: false });
+}
+
+function tryRealtimeAttack() {
+  if (!is3D() || state.busy || state.gameOver || !rt.player) return;
+  if (rt.attackCd > 0) return;
+  const nearest = rt.monsters
+    .filter((monster) => !monster.dead)
+    .map((monster) => ({
+      monster,
+      dist: Math.hypot(monster.x - rt.player.x, monster.z - rt.player.z),
+    }))
+    .filter((item) => item.dist <= ATTACK_RANGE + 0.2)
+    .sort((a, b) => a.dist - b.dist)[0];
+  if (nearest) {
+    rt.player.yaw = Math.atan2(nearest.monster.x - rt.player.x, nearest.monster.z - rt.player.z);
+    rt.player.yawTarget = rt.player.yaw;
+  }
+  rt.attackCd = ATTACK_COOLDOWN;
+  rt.slashT = 0.28;
+  rt.slashHit = false;
+  sfx.slash();
+  dungeon3d.playSlash();
+  resolveSlashHits();
+}
+
+function resolveSlashHits() {
+  if (rt.slashHit || !rt.player) return;
+  rt.slashHit = true;
+  let hitAny = false;
+  rt.monsters.forEach((monster) => {
+    if (monster.dead) return;
+    const dist = Math.hypot(monster.x - rt.player.x, monster.z - rt.player.z);
+    const inFront = inAttackArc(rt.player.x, rt.player.z, rt.player.yaw, monster.x, monster.z, ATTACK_RANGE, ATTACK_ARC);
+    if (!inFront && dist > 0.95) return;
+    const crit = hashString(`${state.seed}:${state.floor}:${monster.id}:${state.hp}:${monster.hp}`) % 100 < CRIT_CHANCE * 100;
+    const damage = crit ? PLAYER_DAMAGE + 2 : PLAYER_DAMAGE;
+    monster.hp -= damage;
+    monster.hit = 0.28;
+    const dx = monster.x - rt.player.x;
+    const dz = monster.z - rt.player.z;
+    const knockDist = Math.hypot(dx, dz) || 1;
+    monster.knockX = (dx / knockDist) * 0.55;
+    monster.knockZ = (dz / knockDist) * 0.55;
+    monster.ai = 'idle';
+    monster.telegraph = 0;
+    hitAny = true;
+    sfx.clang();
+    dungeon3d.playHit(monster.id, monster.x, monster.z);
+    floatText(crit ? 'CRIT' : `-${damage}`, monster.x, monster.z, crit ? 'crit' : 'hit');
+    if (crit) floatText(`-${damage}`, monster.x, monster.z, 'hit');
+    addLog(crit ? `Critical hit for ${damage}!` : `You hit the monster for ${damage}.`);
+    if (monster.hp <= 0) {
+      monster.dead = true;
+      monster.dying = 0.001;
+      state.score += KILL_SCORE;
+      addLog(`Monster defeated. +${KILL_SCORE} score.`);
+      const tile = nearestWalkable(state.grid, monster.x, monster.z);
+      if (tileAt(tile.x, tile.y) === 'M') setTile(tile.x, tile.y, '.');
+    }
+  });
+  if (hitAny) {
+    renderHud();
+    updateAllTiles();
+    sync3D({ rebuild: false });
+  }
+}
+
+function updateMonsters3D(dt) {
+  const player = rt.player;
+  const living = rt.monsters.filter((monster) => !monster.dead);
+  living.forEach((monster) => {
+    monster.cooldown = Math.max(0, monster.cooldown - dt);
+    monster.pathAge += dt;
+    if (monster.knockX || monster.knockZ) {
+      monster.x += monster.knockX * dt * 8;
+      monster.z += monster.knockZ * dt * 8;
+      monster.knockX *= Math.exp(-dt * 10);
+      monster.knockZ *= Math.exp(-dt * 10);
+      const settled = resolveWalls(monster.x, monster.z, MONSTER_RADIUS, state.grid);
+      monster.x = settled.x;
+      monster.z = settled.z;
+    }
+
+    const sees = inSight3d(monster.x, monster.z, player.x, player.z)
+      && hasLineOfSight(state.grid, monster.x, monster.z, player.x, player.z);
+    const dist = Math.hypot(player.x - monster.x, player.z - monster.z);
+
+    if (monster.ai === 'telegraph') {
+      monster.telegraph -= dt;
+      monster.vx = 0;
+      monster.vz = 0;
+      monster.speed = 0;
+      monster.yawTarget = yawFromDir(player.x - monster.x, player.z - monster.z);
+      if (monster.telegraph <= 0) {
+        monster.ai = 'strike';
+        if (dist <= MONSTER_MELEE + 0.18) {
+          state.hp -= monster.damage;
+          sfx.hit();
+          floatText(`-${monster.damage}`, player.x, player.z, 'hurt');
+          addLog(`A monster hits you for ${monster.damage}.`);
+          dungeon3d.shake(0.09);
+          renderHud();
+          endRunIfDead();
+        }
+        monster.cooldown = MONSTER_ATTACK_COOLDOWN;
+        monster.ai = 'recover';
+        monster.telegraph = 0.22;
+      }
+      return;
+    }
+
+    if (monster.ai === 'recover' || monster.ai === 'strike') {
+      monster.telegraph -= dt;
+      if (monster.telegraph <= 0) monster.ai = sees ? 'chase' : 'idle';
+      return;
+    }
+
+    if (sees && dist <= MONSTER_MELEE && monster.cooldown <= 0) {
+      monster.ai = 'telegraph';
+      monster.telegraph = MONSTER_TELEGRAPH;
+      monster.vx = 0;
+      monster.vz = 0;
+      return;
+    }
+
+    let wishX = 0;
+    let wishZ = 0;
+    if (sees) {
+      monster.ai = 'chase';
+      const here = roundTile(monster.x, monster.z);
+      const goal = roundTile(player.x, player.z);
+      if (monster.pathAge > 0.28 || !monster.path.length) {
+        monster.path = findPath(state.grid, here.x, here.y, goal.x, goal.y);
+        monster.pathAge = 0;
+      }
+      let targetX = player.x;
+      let targetZ = player.z;
+      if (monster.path.length > 1) {
+        const next = monster.path[1];
+        targetX = next.x;
+        targetZ = next.y;
+        if (Math.hypot(monster.x - next.x, monster.z - next.y) < 0.28 && monster.path.length > 2) {
+          monster.path.shift();
+        }
+      }
+      wishX = targetX - monster.x;
+      wishZ = targetZ - monster.z;
+      const len = Math.hypot(wishX, wishZ) || 1;
+      wishX /= len;
+      wishZ /= len;
+    } else {
+      monster.ai = 'idle';
+    }
+
+    integrateActor(monster, wishX, wishZ, dt, state.grid, MONSTER_RADIUS, MONSTER_SPEED);
+    monster.yaw += angleDelta(monster.yaw, monster.yawTarget) * Math.min(1, dt * 8);
+  });
+
+  for (let i = 0; i < living.length; i += 1) {
+    for (let j = i + 1; j < living.length; j += 1) {
+      separateCircles(living[i], living[j], 0.52);
+    }
+    separateCircles(living[i], player, 0.5);
+    const settled = resolveWalls(living[i].x, living[i].z, MONSTER_RADIUS, state.grid);
+    living[i].x = settled.x;
+    living[i].z = settled.z;
+  }
+}
+
+function updateInteractions3D(dt) {
+  rt.lootLock = Math.max(0, rt.lootLock - dt);
+  const tile = roundTile(rt.player.x, rt.player.z);
+  if (!inBounds(tile.x, tile.y)) return;
+
+  if (rt.lootLock <= 0) {
+    for (let y = tile.y - 1; y <= tile.y + 1; y += 1) {
+      for (let x = tile.x - 1; x <= tile.x + 1; x += 1) {
+        if (!inBounds(x, y) || tileAt(x, y) !== 'L') continue;
+        if (Math.hypot(rt.player.x - x, rt.player.z - y) <= 0.62) {
+          collectLoot3D(x, y);
+          rt.lootLock = 0.2;
+        }
+      }
+    }
+  }
+
+  if (tileAt(tile.x, tile.y) === 'E' && Math.hypot(rt.player.x - tile.x, rt.player.z - tile.y) < 0.42) {
+    descend();
+  }
+}
+
+function pushRealtimeVisuals() {
+  dungeon3d.setRealtime({
+    player: rt.player,
+    monsters: actorList(),
+    onFootstep: () => sfx.step(),
+  });
+}
+
+function tickRealtime(now) {
+  if (!rt.running) return;
+  requestAnimationFrame(tickRealtime);
+  if (!is3D() || state.busy || state.gameOver || !rt.player) {
+    rt.last = now;
+    return;
+  }
+  let remaining = Math.min(0.25, (now - rt.last) / 1000 || 0.016);
+  rt.last = now;
+
+  while (remaining > 0) {
+    const dt = Math.min(0.02, remaining);
+    remaining -= dt;
+    const wish = wishFromInput();
+    integrateActor(rt.player, wish.x, wish.z, dt, state.grid, PLAYER_RADIUS, PLAYER_SPEED);
+    rt.player.yaw += angleDelta(rt.player.yaw, rt.player.yawTarget || 0) * Math.min(1, dt * 12);
+
+    rt.attackCd = Math.max(0, rt.attackCd - dt);
+    if (rt.slashT > 0) {
+      rt.slashT -= dt;
+      if (!rt.slashHit && rt.slashT <= 0.28 - ATTACK_HIT_AT) resolveSlashHits();
+    }
+
+    updateMonsters3D(dt);
+    updateInteractions3D(dt);
+  }
+
+  syncRealtimeTiles();
+  pushRealtimeVisuals();
+}
+
+function startRealtime() {
+  if (!is3D() || !dungeon3d.available || state.gameOver) return;
+  if (!rt.player) bootRealtimeFromTiles();
+  if (rt.running) return;
+  rt.running = true;
+  rt.last = performance.now();
+  requestAnimationFrame(tickRealtime);
+}
+
+function stopRealtime() {
+  rt.running = false;
+}
+
 async function loadFloor(seed, floor, { resetRun }) {
   state.busy = true;
+  stopRealtime();
   input.queue = [];
   try {
     const dungeon = await fetchFloor(seed, floor);
@@ -459,10 +853,13 @@ async function loadFloor(seed, floor, { resetRun }) {
     hideOverlay();
     addLog(`Entered Floor ${state.floor} (map seed ${dungeon.floorSeed}).`);
     buildMapTiles();
+    bootRealtimeFromTiles();
     renderWorld({ snapActors: true });
     sync3D({ rebuild: true });
+    pushRealtimeVisuals();
   } finally {
     state.busy = false;
+    if (is3D()) startRealtime();
   }
 }
 
@@ -509,7 +906,6 @@ function fight(x, y) {
   sfx.hit();
   floatText(`-${monster.damage}`, state.player.x, state.player.y, 'hurt');
   addLog(`The monster hits back for ${monster.damage}.`);
-  if (is3D()) dungeon3d.shake(0.1);
   endRunIfDead();
   return { killed: false, countered: true };
 }
@@ -517,7 +913,6 @@ function fight(x, y) {
 function collectLoot(x, y) {
   const loot = lootForTile(x, y);
   setTile(x, y, '.');
-  if (is3D()) dungeon3d.playLoot(x, y);
   if (loot.kind === 'gold') {
     state.gold += loot.gold;
     state.score += loot.gold;
@@ -573,7 +968,6 @@ async function monsterTurn(skipKey) {
       return da - db;
     });
 
-  const moves = [];
   for (const item of entries) {
     if (state.gameOver) break;
     if (isAdjacentToPlayer(item.x, item.y)) {
@@ -581,7 +975,6 @@ async function monsterTurn(skipKey) {
       sfx.hit();
       floatText(`-${item.monster.damage}`, state.player.x, state.player.y, 'hurt');
       addLog(`A monster hits you for ${item.monster.damage}.`);
-      if (is3D()) dungeon3d.shake(0.09);
       endRunIfDead();
       continue;
     }
@@ -591,28 +984,18 @@ async function monsterTurn(skipKey) {
     setTile(dest.x, dest.y, 'M');
     delete state.monsters[item.key];
     state.monsters[tileKey(dest.x, dest.y)] = item.monster;
-    moves.push({ from: { x: item.x, y: item.y }, to: dest });
   }
 
-  if (moves.length) {
-    updateAllTiles();
-    if (is3D()) {
-      await dungeon3d.playMonsterMoves(moves);
-      sync3D({ rebuild: false });
-    } else {
-      placePlayer(false);
-    }
-  } else {
-    renderHud();
-    updateAllTiles();
-    sync3D({ rebuild: false });
-  }
   renderHud();
+  updateAllTiles();
+  placePlayer(false);
 }
 
 async function descend() {
+  if (state.busy) return;
   const nextFloor = state.floor + 1;
   state.busy = true;
+  stopRealtime();
   input.queue = [];
   sfx.descend();
   showOverlay({
@@ -635,12 +1018,8 @@ function replayClass(el, className) {
   el.classList.add(className);
 }
 
-async function playStep(from, to, dirName) {
+async function playStep() {
   sfx.step();
-  if (is3D()) {
-    await dungeon3d.playMove(from, to, dirName);
-    return;
-  }
   replayClass(els.playerSprite, 'stepping');
   await wait(MOVE_MS);
   els.playerSprite.classList.remove('stepping');
@@ -648,22 +1027,12 @@ async function playStep(from, to, dirName) {
 
 async function playBump(dirName) {
   sfx.bump();
-  if (is3D()) {
-    await dungeon3d.playBump(dirName);
-    return;
-  }
   replayClass(els.playerSprite, `bump-${dirName}`);
   await wait(BUMP_MS);
   els.playerSprite.classList.remove(`bump-${dirName}`);
 }
 
 async function playAttack(dirName, x, y) {
-  if (is3D()) {
-    const monster = monsterAt(x, y);
-    const killed = Boolean(monster) && monster.hp - PLAYER_DAMAGE <= 0;
-    await dungeon3d.playAttack(dirName, x, y, { killed });
-    return;
-  }
   const monsterTile = state.tileEls[y][x];
   replayClass(els.playerSprite, `lunge-${dirName}`);
   replayClass(monsterTile, 'hit');
@@ -683,13 +1052,12 @@ async function tryAttack(dirName) {
   const result = fight(x, y);
   revealAroundPlayer();
   renderWorld({ snapActors: true });
-  sync3D({ rebuild: false });
   if (!state.gameOver) await monsterTurn(result.killed ? null : tileKey(x, y));
   return true;
 }
 
 async function tryMove(dirName) {
-  if (state.busy || state.gameOver || !DIRS[dirName]) return;
+  if (state.busy || state.gameOver || !DIRS[dirName] || is3D()) return;
   state.facing = dirName;
   const dir = DIRS[dirName];
   const nextX = state.player.x + dir.x;
@@ -708,7 +1076,6 @@ async function tryMove(dirName) {
     return;
   }
 
-  const from = { x: state.player.x, y: state.player.y };
   state.player = { x: nextX, y: nextY };
   if (tileAt(nextX, nextY) === 'L') collectLoot(nextX, nextY);
 
@@ -717,8 +1084,7 @@ async function tryMove(dirName) {
   updateAllTiles();
   placePlayer(true);
   placeCamera(true);
-  sync3D({ rebuild: false });
-  await playStep(from, { x: nextX, y: nextY }, dirName);
+  await playStep();
 
   if (tileAt(nextX, nextY) === 'E') {
     await descend();
@@ -729,11 +1095,19 @@ async function tryMove(dirName) {
 
 async function tryWait() {
   if (state.busy || state.gameOver) return;
+  if (is3D()) {
+    addLog('You wait and listen.');
+    return;
+  }
   addLog('You wait and listen.');
   await monsterTurn();
 }
 
 function attackNearest() {
+  if (is3D()) {
+    tryRealtimeAttack();
+    return;
+  }
   const facingHit = adjacentDirs().find((tile) => tile.name === state.facing);
   const target = facingHit || adjacentDirs()[0];
   if (!target) {
@@ -744,6 +1118,10 @@ function attackNearest() {
 }
 
 function enqueueMove(dirName) {
+  if (is3D()) {
+    input.keys.add(dirName);
+    return;
+  }
   if (!DIRS[dirName] || state.gameOver) return;
   if (input.queue.length >= QUEUE_LIMIT) input.queue[input.queue.length - 1] = dirName;
   else input.queue.push(dirName);
@@ -757,7 +1135,7 @@ function nextQueuedDir() {
 }
 
 async function pumpMoves() {
-  if (input.animating || state.busy || state.gameOver) return;
+  if (is3D() || input.animating || state.busy || state.gameOver) return;
   const dirName = nextQueuedDir();
   if (!dirName) return;
   input.animating = true;
@@ -802,40 +1180,73 @@ function bindJoystick() {
     return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
   }
 
+  function applyStick(dx, dy) {
+    const max = 28;
+    const len = Math.hypot(dx, dy) || 1;
+    const clamped = Math.min(max, len);
+    setKnob((dx / len) * clamped, (dy / len) * clamped);
+    if (is3D()) {
+      const mag = Math.min(1, len / max);
+      if (len < 10) {
+        input.analog = { x: 0, y: 0 };
+      } else {
+        input.analog = { x: (dx / len) * mag, y: (dy / len) * mag };
+      }
+      return;
+    }
+    const dir = dirFromDelta(dx, dy);
+    input.held = dir ? [dir] : [];
+    if (dir) enqueueMove(dir);
+  }
+
   stick.addEventListener('pointerdown', (event) => {
     unlockAudio();
     activeId = event.pointerId;
     stick.setPointerCapture(event.pointerId);
     const rect = stick.getBoundingClientRect();
-    const dx = event.clientX - (rect.left + rect.width / 2);
-    const dy = event.clientY - (rect.top + rect.height / 2);
-    setKnob(Math.max(-28, Math.min(28, dx)), Math.max(-28, Math.min(28, dy)));
-    const dir = dirFromDelta(dx, dy);
-    if (dir) {
-      rememberHeld(dir);
-      enqueueMove(dir);
-    }
+    applyStick(
+      event.clientX - (rect.left + rect.width / 2),
+      event.clientY - (rect.top + rect.height / 2),
+    );
   });
 
   stick.addEventListener('pointermove', (event) => {
     if (event.pointerId !== activeId) return;
     const rect = stick.getBoundingClientRect();
-    const dx = event.clientX - (rect.left + rect.width / 2);
-    const dy = event.clientY - (rect.top + rect.height / 2);
-    setKnob(Math.max(-28, Math.min(28, dx)), Math.max(-28, Math.min(28, dy)));
-    const dir = dirFromDelta(dx, dy);
-    input.held = dir ? [dir] : [];
-    if (dir) enqueueMove(dir);
+    applyStick(
+      event.clientX - (rect.left + rect.width / 2),
+      event.clientY - (rect.top + rect.height / 2),
+    );
   });
 
   function endStick(event) {
     if (event.pointerId !== activeId) return;
     activeId = null;
     input.held = [];
+    input.analog = { x: 0, y: 0 };
     setKnob(0, 0);
   }
   stick.addEventListener('pointerup', endStick);
   stick.addEventListener('pointercancel', endStick);
+}
+
+function cycleSkin() {
+  if (is3D()) {
+    writeTilesFromRealtime();
+    stopRealtime();
+  }
+  const index = SKINS.indexOf(state.skin);
+  state.skin = SKINS[(index + 1) % SKINS.length];
+  if (is3D()) {
+    bootRealtimeFromTiles();
+  }
+  revealAroundPlayer();
+  renderWorld({ snapActors: true });
+  sync3D({ rebuild: is3D() });
+  if (is3D()) {
+    pushRealtimeVisuals();
+    startRealtime();
+  }
 }
 
 function bindControls() {
@@ -864,12 +1275,7 @@ function bindControls() {
     renderWorld({ snapActors: true });
   });
 
-  els.skinBtn.addEventListener('click', () => {
-    const index = SKINS.indexOf(state.skin);
-    state.skin = SKINS[(index + 1) % SKINS.length];
-    renderWorld({ snapActors: true });
-    sync3D({ rebuild: is3D() });
-  });
+  els.skinBtn.addEventListener('click', cycleSkin);
 
   els.muteBtn.addEventListener('click', () => {
     unlockAudio();
@@ -894,6 +1300,13 @@ function bindControls() {
     tryWait();
   });
 
+  els.view3d.addEventListener('pointerdown', (event) => {
+    if (!is3D()) return;
+    unlockAudio();
+    event.preventDefault();
+    tryRealtimeAttack();
+  });
+
   document.querySelector('.dpad').addEventListener('pointerdown', (event) => {
     const button = event.target.closest('[data-dir]');
     if (!button) return;
@@ -904,6 +1317,11 @@ function bindControls() {
       return;
     }
     enqueueMove(dir);
+  });
+  document.querySelector('.dpad').addEventListener('pointerup', (event) => {
+    const button = event.target.closest('[data-dir]');
+    if (!button || !is3D()) return;
+    input.keys.delete(button.getAttribute('data-dir'));
   });
 
   window.addEventListener('keydown', (event) => {
@@ -920,6 +1338,10 @@ function bindControls() {
     const dir = KEY_DIRS[event.key];
     if (!dir) return;
     event.preventDefault();
+    if (is3D()) {
+      input.keys.add(dir);
+      return;
+    }
     if (event.repeat) return;
     rememberHeld(dir);
     enqueueMove(dir);
@@ -928,6 +1350,7 @@ function bindControls() {
   window.addEventListener('keyup', (event) => {
     const dir = KEY_DIRS[event.key];
     if (!dir) return;
+    input.keys.delete(dir);
     forgetHeld(dir);
   });
 

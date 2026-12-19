@@ -25,11 +25,13 @@ bash dungeon.sh 42
 
 ## Play
 
-- Move `@` with arrow keys, WASD, or the on-screen joystick. The player sprite slides from tile to tile.
 - The game opens in `Skin: 3D`. The Skin button cycles `Terminal → 2D → 3D`. Terminal shows the whole 40×20 map. 2D zooms in on the art tiles. 3D builds a Three.js dungeon from the same `dungeon.sh` grid.
+- In `Skin: 3D`, move freely with WASD, arrows, or the analog joystick. Walls use circle collision with corner sliding. Press Space, click the 3D view, or tap Attack to swing a sword arc.
+- Terminal and 2D still move `@` tile by tile. Switching skins snaps the 3D hero to `Math.round` tile coordinates so the other skins stay in sync.
 - `#` walls block movement.
 - Fog of war hides unexplored tiles, dims tiles you have already seen, and lights tiles near you. Toggle Fog off for a full-map demo.
-- Bump `M`, or press Space / Attack, to fight. You strike first; a surviving monster hits back. Nearby monsters chase you after each turn.
+- In Terminal and 2D, bump `M` or press Space / Attack to fight. You strike first; a surviving monster hits back. Nearby monsters chase you after each turn.
+- In 3D, monsters pursue in real time, telegraph a swing, then strike on a cooldown so you can dodge and kite.
 - Sound is procedural Web Audio. Use Sound: On / Off in the toolbar.
 - Step on `L` to collect gold or a healing potion.
 - Step on `E` to descend to the next floor.
@@ -86,8 +88,9 @@ server.js           # Express server: API + static files
 src/dungeon.js      # runs dungeon.sh and parses the map
 src/seeds.js        # daily seed, validation, per-floor seeds
 public/             # browser game (HTML, CSS, JS, 3D renderer)
-public/renderer3d.js  # Three.js dungeon, knight walk cycle, follow camera
-public/models3d.js    # articulated knight, monsters, chests, sconces
+public/renderer3d.js  # Three.js dungeon, PBR stone, follow camera
+public/models3d.js    # sculpted knight, monsters, chests, stairs, sconces
+public/action3d.js    # free-roam collision, pathing, and 3D combat helpers
 public/sfx.js         # procedural Web Audio cues
 tests/              # generator and API tests
 Dockerfile
