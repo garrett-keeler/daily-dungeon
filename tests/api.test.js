@@ -92,6 +92,7 @@ describe('HTTP API', () => {
     const coreFile = await get('/vendor/three/three.core.js');
     const renderer = await get('/renderer3d.js');
     const models = await get('/models3d.js');
+    const action = await get('/action3d.js');
     const audio = await get('/sfx.js');
 
     assert.equal(moduleFile.response.status, 200);
@@ -102,6 +103,8 @@ describe('HTTP API', () => {
     assert.match(renderer.text, /createDungeon3D/);
     assert.equal(models.response.status, 200);
     assert.match(models.text, /buildKnight/);
+    assert.equal(action.response.status, 200);
+    assert.match(action.text, /resolveWalls/);
     assert.equal(audio.response.status, 200);
     assert.match(audio.text, /unlockAudio/);
   });

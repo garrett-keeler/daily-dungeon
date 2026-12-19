@@ -1,48 +1,29 @@
 // Daily Dungeon 3D skin.
-// Builds a stone dungeon from the same 40x20 grid that dungeon.sh prints,
-// then walks an articulated knight through it with a Diablo-style follow camera.
-//
-// game.js owns the rules (movement, combat, fog, loot, monster AI).
-// This module draws the world, interpolates actors, and plays combat juice.
+// Builds a stone dungeon from the same 40x20 grid that dungeon.sh prints.
+// Tile (x, y) sits at world (x, y) so free-roam positions round back to tiles
+// with Math.round. game.js owns real-time rules; this module draws the world.
 
 import * as THREE from 'three';
-import { buildKnight, buildMonster, buildChest, buildExit, buildSconce } from './models3d.js';
+import {
+  buildKnight, buildMonster, buildChest, buildExit, buildSconce, buildPillar, buildArch,
+} from './models3d.js';
 
 const WIDTH = 40;
 const HEIGHT = 20;
 const TILE = 1;
-const WALL_HEIGHT = 1.62;
+const WALL_HEIGHT = 1.68;
 const SIGHT_RADIUS = 5;
-
-const FACE_YAW = {
-  down: 0,
-  up: Math.PI,
-  right: Math.PI / 2,
-  left: -Math.PI / 2,
-};
-
-const DIR_VEC = {
-  up: { x: 0, z: -1 },
-  down: { x: 0, z: 1 },
-  left: { x: -1, z: 0 },
-  right: { x: 1, z: 0 },
-};
 
 function tileKey(x, y) {
   return `${x},${y}`;
 }
 
 function tileCenter(x, y) {
-  return { x: (x + 0.5) * TILE, z: (y + 0.5) * TILE };
+  return { x: x * TILE, z: y * TILE };
 }
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
-}
-
-function smoothstep(t) {
-  const x = Math.max(0, Math.min(1, t));
-  return x * x * (3 - 2 * x);
 }
 
 function angleDelta(from, to) {
@@ -75,7 +56,6 @@ function makeStandard(options) {
   });
 }
 
-// Turn a color tile into bump + roughness maps so torchlight catches stone grain.
 function mapsFromImage(image) {
   const w = image.width;
   const h = image.height;
@@ -85,29 +65,56 @@ function mapsFromImage(image) {
   const sctx = src.getContext('2d');
   sctx.drawImage(image, 0, 0);
   const pixels = sctx.getImageData(0, 0, w, h);
-  const bump = sctx.createImageData(w, h);
-  const rough = sctx.createImageData(w, h);
-  for (let i = 0; i < pixels.data.length; i += 4) {
-    const lum = pixels.data[i] * 0.3 + pixels.data[i + 1] * 0.59 + pixels.data[i + 2] * 0.11;
-    bump.data[i] = bump.data[i + 1] = bump.data[i + 2] = lum;
-    bump.data[i + 3] = 255;
-    const r = Math.max(40, 230 - lum * 0.45);
-    rough.data[i] = rough.data[i + 1] = rough.data[i + 2] = r;
-    rough.data[i + 3] = 255;
+  const lum = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < pixels.data.length; i += 4, p += 1) {
+    lum[p] = (pixels.data[i] * 0.3 + pixels.data[i + 1] * 0.59 + pixels.data[i + 2] * 0.11) / 255;
   }
+
+  const normal = sctx.createImageData(w, h);
+  const rough = sctx.createImageData(w, h);
+  const bump = sctx.createImageData(w, h);
+  const sample = (x, y) => lum[((y + h) % h) * w + ((x + w) % w)];
+
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      const dx = sample(x + 1, y) - sample(x - 1, y);
+      const dy = sample(x, y + 1) - sample(x, y - 1);
+      const nx = -dx * 2.4;
+      const ny = -dy * 2.4;
+      const nz = 1;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normal.data[i] = Math.round((nx / len * 0.5 + 0.5) * 255);
+      normal.data[i + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
+      normal.data[i + 2] = Math.round((nz / len * 0.5 + 0.5) * 255);
+      normal.data[i + 3] = 255;
+      const l = lum[y * w + x];
+      bump.data[i] = bump.data[i + 1] = bump.data[i + 2] = Math.round(l * 255);
+      bump.data[i + 3] = 255;
+      const r = Math.round(Math.max(48, 220 - l * 110));
+      rough.data[i] = rough.data[i + 1] = rough.data[i + 2] = r;
+      rough.data[i + 3] = 255;
+    }
+  }
+
+  const normalCanvas = document.createElement('canvas');
   const bumpCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
-  bumpCanvas.width = roughCanvas.width = w;
-  bumpCanvas.height = roughCanvas.height = h;
+  normalCanvas.width = bumpCanvas.width = roughCanvas.width = w;
+  normalCanvas.height = bumpCanvas.height = roughCanvas.height = h;
+  normalCanvas.getContext('2d').putImageData(normal, 0, 0);
   bumpCanvas.getContext('2d').putImageData(bump, 0, 0);
   roughCanvas.getContext('2d').putImageData(rough, 0, 0);
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  for (const tex of [bumpMap, roughnessMap]) {
+  for (const tex of [normalMap, bumpMap, roughnessMap]) {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.NoColorSpace;
   }
-  return { bumpMap, roughnessMap };
+  return { normalMap, bumpMap, roughnessMap };
 }
 
 function makeParticleSystem(count, color, size) {
@@ -138,12 +145,12 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
       },
       loadFloor() {},
       syncWorld() {},
-      playMove() { return Promise.resolve(); },
-      playBump() { return Promise.resolve(); },
-      playAttack() { return Promise.resolve(); },
-      playMonsterMoves() { return Promise.resolve(); },
+      setRealtime() {},
+      playSlash() {},
+      playHit() {},
       playLoot() {},
       shake() {},
+      projectWorld() { return null; },
       projectTile() { return null; },
       resize() {},
       dispose() {},
@@ -155,15 +162,14 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
-  // Soft contact shadows. Newer Three builds map PCFSoftShadowMap onto PCF.
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.22;
+  renderer.toneMappingExposure = 1.18;
   renderer.setClearColor(0x05070b, 1);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x05070b, 0.04);
+  scene.fog = new THREE.FogExp2(0x07090f, 0.038);
 
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 80);
   const cameraLook = new THREE.Vector3();
@@ -172,11 +178,13 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
   const shakeOffset = new THREE.Vector3();
   let shakeAmt = 0;
 
-  const ambient = new THREE.AmbientLight(0xb7c4d6, 0.3);
-  const hemi = new THREE.HemisphereLight(0xc5d4e8, 0x2a1c12, 0.26);
-  const sun = new THREE.DirectionalLight(0xffe2b8, 0.2);
+  const ambient = new THREE.AmbientLight(0x9aacc4, 0.34);
+  const hemi = new THREE.HemisphereLight(0xb7c8de, 0x3a2416, 0.32);
+  const sun = new THREE.DirectionalLight(0xffe2b8, 0.18);
   sun.position.set(6, 12, 4);
-  scene.add(ambient, hemi, sun);
+  const rim = new THREE.DirectionalLight(0x8fb4ff, 0.28);
+  rim.position.set(-5, 6, -7);
+  scene.add(ambient, hemi, sun, rim);
 
   const dungeonRoot = new THREE.Group();
   const actorRoot = new THREE.Group();
@@ -196,7 +204,7 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     portal: makeStandard({ color: 0xffe08a, emissive: 0xffc14a, emissiveIntensity: 1.5 }),
     armor: makeStandard({ color: 0xc5ced6, metalness: 0.78, roughness: 0.28 }),
     armorDark: makeStandard({ color: 0x6d7680, metalness: 0.7, roughness: 0.34 }),
-    cape: makeStandard({ color: 0x1f4f9a, roughness: 0.78, metalness: 0.05 }),
+    cape: makeStandard({ color: 0x1f4f9a, roughness: 0.78, metalness: 0.05, side: THREE.DoubleSide }),
     plume: makeStandard({ color: 0xb4233a, roughness: 0.7 }),
     visor: makeStandard({ color: 0x1a1e24, metalness: 0.4, roughness: 0.4 }),
     bone: makeStandard({ color: 0xf0e6d2, roughness: 0.62, emissive: 0x6a5840, emissiveIntensity: 0.4 }),
@@ -213,6 +221,7 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
       color: 0xe8fbff, transparent: true, opacity: 0.0, side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }),
+    debris: makeStandard({ color: 0x8b8478, roughness: 0.92 }),
   };
 
   const loader = new THREE.TextureLoader();
@@ -221,31 +230,30 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = 4;
+      tex.anisotropy = 8;
       const maps = mapsFromImage(tex.image);
       targets.forEach((mat) => {
         mat.map = tex;
+        mat.normalMap = maps.normalMap;
+        mat.normalScale = new THREE.Vector2(0.85, 0.85);
         mat.bumpMap = maps.bumpMap;
-        mat.bumpScale = 0.045;
+        mat.bumpScale = 0.06;
         mat.roughnessMap = maps.roughnessMap;
         mat.needsUpdate = true;
       });
     });
   }
   applyTileMaps('/tiles/wall.png', [mats.wallSide, mats.stone, mats.wallTrim]);
-  applyTileMaps('/tiles/floor.png', [mats.floor]);
+  applyTileMaps('/tiles/floor.png', [mats.floor, mats.debris]);
 
   const geos = {
-    wall: new THREE.BoxGeometry(TILE * 0.96, WALL_HEIGHT, TILE * 0.96),
-    trim: new THREE.BoxGeometry(TILE * 1.04, 0.12, TILE * 1.04),
-    plinth: new THREE.BoxGeometry(TILE * 1.02, 0.1, TILE * 1.02),
-    pillar: new THREE.BoxGeometry(0.22, WALL_HEIGHT + 0.12, 0.22),
+    wall: new THREE.BoxGeometry(TILE * 0.98, WALL_HEIGHT, TILE * 0.98),
+    trim: new THREE.BoxGeometry(TILE * 1.04, 0.1, TILE * 1.04),
+    plinth: new THREE.BoxGeometry(TILE * 1.06, 0.16, TILE * 1.06),
+    wainscot: new THREE.BoxGeometry(TILE * 1.02, 0.28, TILE * 1.02),
     floor: new THREE.BoxGeometry(TILE, 0.08, TILE),
-    chest: new THREE.BoxGeometry(0.46, 0.28, 0.32),
-    chestLid: new THREE.BoxGeometry(0.48, 0.08, 0.34),
-    band: new THREE.BoxGeometry(0.5, 0.05, 0.06),
-    step: new THREE.BoxGeometry(0.72, 0.1, 0.18),
-    frame: new THREE.BoxGeometry(0.12, 0.72, 0.12),
+    crack: new THREE.BoxGeometry(0.42, 0.015, 0.06),
+    pebble: new THREE.SphereGeometry(0.045, 7, 6),
   };
 
   const wallMaterials = [
@@ -257,23 +265,31 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
   let chests = {};
   let sconces = [];
   let snapshot = null;
+  let realtime = null;
   let active = false;
-  let facing = 'down';
-  let yaw = FACE_YAW.down;
+  let yaw = 0;
+  let walkPhase = 0;
+  let lastStride = 0;
 
   const knight = buildKnight(mats);
   actorRoot.add(knight.root);
 
-  const slashArc = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.78, 22, 1, -0.2, Math.PI * 1.15), mats.slash);
+  const slashArc = new THREE.Mesh(
+    new THREE.RingGeometry(0.28, 1.18, 28, 1, -0.35, Math.PI * 1.35),
+    mats.slash,
+  );
+  slashArc.rotation.x = -Math.PI / 2.15;
   slashArc.visible = false;
   actorRoot.add(slashArc);
 
-  const embers = makeParticleSystem(48, 0xffb15a, 0.045);
-  const sparkles = makeParticleSystem(36, 0xffe08a, 0.05);
-  scene.add(embers.points, sparkles.points);
+  const embers = makeParticleSystem(56, 0xffb15a, 0.045);
+  const sparkles = makeParticleSystem(40, 0xffe08a, 0.05);
+  const sparks = makeParticleSystem(48, 0xfff1b0, 0.055);
+  const sconceEmbers = makeParticleSystem(40, 0xff9a4a, 0.035);
+  scene.add(embers.points, sparkles.points, sparks.points, sconceEmbers.points);
 
   const clock = new THREE.Clock();
-  const anim = { move: null, bump: null, attack: null, monsterMoves: null, flash: 0 };
+  const anim = { slash: 0, flash: 0 };
 
   function isWall(x, y) {
     if (!snapshot || x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) return true;
@@ -288,6 +304,24 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     return floor;
   }
 
+  function addDebris(x, y, group) {
+    const h = hash2(x, y);
+    if (h % 5 !== 0) return;
+    const c = tileCenter(x, y);
+    if (h % 2 === 0) {
+      const pebble = new THREE.Mesh(geos.pebble, mats.debris);
+      pebble.scale.set(1.1, 0.45, 0.9);
+      pebble.position.set(c.x + ((h % 7) - 3) * 0.06, 0.02, c.z + ((h % 5) - 2) * 0.07);
+      pebble.receiveShadow = true;
+      group.add(pebble);
+    } else {
+      const crack = new THREE.Mesh(geos.crack, mats.debris);
+      crack.position.set(c.x, 0.005, c.z);
+      crack.rotation.y = (h % 12) * 0.4;
+      group.add(crack);
+    }
+  }
+
   function addWall(x, y) {
     const group = new THREE.Group();
     const c = tileCenter(x, y);
@@ -298,11 +332,13 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     const trim = new THREE.Mesh(geos.trim, mats.wallTrim);
     trim.position.set(c.x, WALL_HEIGHT + 0.04, c.z);
     trim.castShadow = true;
-    trim.receiveShadow = true;
     const plinth = new THREE.Mesh(geos.plinth, mats.wallTrim);
-    plinth.position.set(c.x, 0.05, c.z);
+    plinth.position.set(c.x, 0.08, c.z);
     plinth.receiveShadow = true;
-    group.add(wall, trim, plinth);
+    const wainscot = new THREE.Mesh(geos.wainscot, mats.stone);
+    wainscot.position.set(c.x, 0.22, c.z);
+    wainscot.receiveShadow = true;
+    group.add(wall, trim, plinth, wainscot);
 
     const openN = !isWall(x, y - 1);
     const openS = !isWall(x, y + 1);
@@ -310,16 +346,28 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     const openE = !isWall(x + 1, y);
     const corner = (openN || openS) && (openW || openE);
     if (corner) {
-      const pillar = new THREE.Mesh(geos.pillar, mats.wallTrim);
-      pillar.position.set(c.x + (openE ? 0.4 : openW ? -0.4 : 0), (WALL_HEIGHT + 0.12) / 2, c.z + (openS ? 0.4 : openN ? -0.4 : 0));
-      pillar.castShadow = true;
+      const pillar = buildPillar(mats);
+      pillar.position.set(
+        c.x + (openE ? 0.38 : openW ? -0.38 : 0),
+        0,
+        c.z + (openS ? 0.38 : openN ? -0.38 : 0),
+      );
       group.add(pillar);
+    }
+
+    const doorwayNS = openN && openS && !openW && !openE;
+    const doorwayEW = openW && openE && !openN && !openS;
+    if (doorwayNS || doorwayEW) {
+      const arch = buildArch(mats);
+      arch.position.set(c.x, 0, c.z);
+      if (doorwayEW) arch.rotation.y = Math.PI / 2;
+      group.add(arch);
     }
     return group;
   }
 
   function maybeSconce(x, y, group) {
-    if (hash2(x, y) % 9 !== 0) return;
+    if (hash2(x, y) % 8 !== 0) return;
     const dirs = [
       { dx: 0, dy: -1, rot: Math.PI },
       { dx: 0, dy: 1, rot: 0 },
@@ -361,40 +409,40 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     }
 
     if (fogEnabled) {
-      ambient.intensity = 0.26;
-      hemi.intensity = 0.18;
-      sun.intensity = 0.07;
-      scene.fog.density = 0.036;
+      ambient.intensity = 0.3;
+      hemi.intensity = 0.24;
+      sun.intensity = 0.08;
+      rim.intensity = 0.22;
+      scene.fog.density = 0.034;
     } else {
-      ambient.intensity = 0.7;
-      hemi.intensity = 0.52;
-      sun.intensity = 0.4;
+      ambient.intensity = 0.72;
+      hemi.intensity = 0.55;
+      sun.intensity = 0.38;
+      rim.intensity = 0.3;
       scene.fog.density = 0.006;
     }
 
-    // Keep only nearby sconce lights alive so the torch stays the hero light.
     sconces.forEach((sconce) => {
       const near = !fogEnabled || inSight(sconce.x, sconce.y, player);
       sconce.root.visible = near && (!fogEnabled || snapshot.explored.has(tileKey(sconce.x, sconce.y)));
       sconce.glow.intensity = sconce.root.visible ? 1.35 : 0;
     });
 
-    Object.entries(monsters).forEach(([key, monster]) => {
+    Object.values(monsters).forEach((monster) => {
       if (monster.dead) return;
-      const [mx, my] = key.split(',').map(Number);
+      const mx = monster.tileX;
+      const my = monster.tileY;
       const visible = !fogEnabled || inSight(mx, my, player);
-      monster.root.visible = visible && (!fogEnabled || snapshot.explored.has(key));
-      const info = snapshot.monsters[key];
-      const near = Math.abs(mx - player.x) + Math.abs(my - player.y) <= 3;
+      monster.root.visible = visible && (!fogEnabled || snapshot.explored.has(tileKey(mx, my)));
+      const info = monster.info;
+      const near = Math.hypot(mx - player.x, my - player.y) <= 3.2;
       const damaged = info && info.hp < info.maxHp;
-      const adjacent = Math.abs(mx - player.x) + Math.abs(my - player.y) <= 1;
-      updateHpBar(monster, info ? info.hp : 1, info ? info.maxHp || info.hp : 1, monster.root.visible && (near || damaged || adjacent));
+      updateHpBar(monster, info ? info.hp : 1, info ? info.maxHp || info.hp : 1, monster.root.visible && (near || damaged));
     });
   }
 
-  function placeKnight(x, y) {
-    const c = tileCenter(x, y);
-    knight.root.position.set(c.x, 0, c.z);
+  function placeKnight(x, z) {
+    knight.root.position.set(x, 0, z);
   }
 
   function clearDungeon() {
@@ -406,12 +454,25 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     sconces = [];
   }
 
+  function spawnMonsterMesh(id, x, y, kind) {
+    const monster = buildMonster(mats, kind);
+    monster.id = id;
+    monster.tileX = x;
+    monster.tileY = y;
+    const c = tileCenter(x, y);
+    monster.root.position.set(c.x, 0, c.z);
+    actorRoot.add(monster.root);
+    monsters[id] = monster;
+    return monster;
+  }
+
   function loadFloor(next) {
     snapshot = next;
+    realtime = null;
     clearDungeon();
-    facing = 'down';
-    yaw = FACE_YAW.down;
+    yaw = 0;
     knight.root.rotation.y = yaw;
+    walkPhase = 0;
 
     for (let y = 0; y < HEIGHT; y += 1) {
       const row = [];
@@ -419,29 +480,36 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
         const group = new THREE.Group();
         const symbol = next.grid[y][x];
         group.add(addFloor(x, y));
+        if (symbol !== '#') addDebris(x, y, group);
         if (symbol === '#') group.add(addWall(x, y));
-        if (symbol === 'E') group.add(buildExit(mats, geos));
+        if (symbol === 'E') {
+          const exit = buildExit(mats);
+          const c = tileCenter(x, y);
+          exit.position.set(c.x, 0, c.z);
+          group.add(exit);
+        }
         if (symbol !== '#' && symbol !== 'E') maybeSconce(x, y, group);
         if (symbol === 'L') {
-          const chest = buildChest(mats, geos);
+          const chest = buildChest(mats);
           const c = tileCenter(x, y);
           chest.root.position.set(c.x, 0, c.z);
           group.add(chest.root);
           chests[tileKey(x, y)] = chest;
-        }
-        if (symbol === 'M') {
-          const kind = hash2(x, y) % 2 === 0 ? 'skeleton' : 'goblin';
-          const monster = buildMonster(mats, kind);
-          const c = tileCenter(x, y);
-          monster.root.position.set(c.x, 0, c.z);
-          actorRoot.add(monster.root);
-          monsters[tileKey(x, y)] = monster;
         }
         dungeonRoot.add(group);
         row.push({ group, symbol });
       }
       tiles.push(row);
     }
+
+    const list = next.actors || Object.entries(next.monsters || {}).map(([key, info]) => {
+      const [x, y] = key.split(',').map(Number);
+      return { id: key, x, z: y, kind: hash2(x, y) % 2 === 0 ? 'skeleton' : 'goblin', hp: info.hp, maxHp: info.maxHp };
+    });
+    list.forEach((actor) => {
+      const monster = spawnMonsterMesh(actor.id, Math.round(actor.x), Math.round(actor.z), actor.kind);
+      monster.info = actor;
+    });
 
     placeKnight(next.player.x, next.player.y);
     applyFog();
@@ -463,81 +531,53 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
           chests[key].opened = true;
           chests[key].glow.intensity = 0.1;
         }
-        if (monsters[key] && symbol !== 'M' && !monsters[key].dead && !monsters[key].movedAway) {
-          monsters[key].dying = 0.001;
-        }
       }
     }
 
-    // Re-key monsters that chased onto a new tile.
-    const nextMonsters = {};
-    Object.entries(next.monsters).forEach(([key, info]) => {
-      const [x, y] = key.split(',').map(Number);
-      let monster = monsters[key];
+    const live = new Set();
+    const list = next.actors || [];
+    list.forEach((actor) => {
+      live.add(actor.id);
+      let monster = monsters[actor.id];
       if (!monster) {
-        monster = Object.values(monsters).find((item) => item.pendingKey === key);
+        monster = spawnMonsterMesh(actor.id, Math.round(actor.x), Math.round(actor.z), actor.kind);
       }
-      if (!monster) {
-        const kind = hash2(x, y) % 2 === 0 ? 'skeleton' : 'goblin';
-        monster = buildMonster(mats, kind);
-        actorRoot.add(monster.root);
-        const c = tileCenter(x, y);
-        monster.root.position.set(c.x, 0, c.z);
-      }
-      monster.maxHp = info.maxHp;
-      nextMonsters[key] = monster;
+      monster.info = actor;
+      monster.tileX = Math.round(actor.x);
+      monster.tileY = Math.round(actor.z);
+      if (actor.dead && !monster.dead && monster.dying <= 0) monster.dying = 0.001;
     });
     Object.values(monsters).forEach((monster) => {
-      if (!Object.values(nextMonsters).includes(monster) && !monster.dead && monster.dying <= 0) {
-        monster.dying = 0.001;
-      }
+      if (!live.has(monster.id) && !monster.dead && monster.dying <= 0) monster.dying = 0.001;
     });
-    monsters = { ...monsters, ...nextMonsters };
     applyFog();
   }
 
-  function playMove(from, to, dirName) {
-    facing = dirName;
-    return new Promise((resolve) => {
-      anim.move = { from, to, dirName, start: performance.now(), duration: 0.26, resolve };
-    });
+  function setRealtime(state) {
+    realtime = state;
   }
 
-  function playBump(dirName) {
-    facing = dirName;
-    return new Promise((resolve) => {
-      anim.bump = { dirName, start: performance.now(), duration: 0.18, resolve };
-    });
-  }
-
-  function playAttack(dirName, x, y, { killed }) {
-    facing = dirName;
-    const monster = monsters[tileKey(x, y)];
-    if (monster) {
-      monster.hit = 0.28;
-      monster.lunge = 0.22;
-      if (killed) monster.dying = 0.001;
+  function burstSparks(x, y, z) {
+    for (let i = 0; i < sparks.count; i += 1) {
+      sparks.positions[i * 3] = x + (Math.random() - 0.5) * 0.3;
+      sparks.positions[i * 3 + 1] = y + Math.random() * 0.4;
+      sparks.positions[i * 3 + 2] = z + (Math.random() - 0.5) * 0.3;
+      sparks.life[i] = 0.22 + Math.random() * 0.18;
     }
-    anim.flash = 0.18;
-    shake(0.08);
-    slashArc.visible = true;
-    return new Promise((resolve) => {
-      anim.attack = { dirName, x, y, start: performance.now(), duration: 0.28, resolve };
-    });
+    sparks.points.geometry.attributes.position.needsUpdate = true;
   }
 
-  function playMonsterMoves(moves) {
-    if (!moves.length) return Promise.resolve();
-    moves.forEach((move) => {
-      const monster = monsters[tileKey(move.from.x, move.from.y)];
-      if (!monster) return;
-      monster.pendingKey = tileKey(move.to.x, move.to.y);
-      monster.movedAway = true;
-      monsters[tileKey(move.to.x, move.to.y)] = monster;
-    });
-    return new Promise((resolve) => {
-      anim.monsterMoves = { moves, start: performance.now(), duration: 0.22, resolve };
-    });
+  function playSlash() {
+    anim.slash = 0.28;
+    slashArc.visible = true;
+  }
+
+  function playHit(id, x, z) {
+    const monster = monsters[id];
+    if (monster) monster.hit = 0.28;
+    anim.flash = 0.16;
+    burstSparks(x, 0.7, z);
+    shake(0.1);
   }
 
   function playLoot(x, y) {
@@ -549,15 +589,16 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
       sparkles.life[i] = 0.45 + Math.random() * 0.25;
     }
     sparkles.points.geometry.attributes.position.needsUpdate = true;
+    const chest = chests[tileKey(x, y)];
+    if (chest) chest.opened = true;
   }
 
   function shake(amount) {
     shakeAmt = Math.max(shakeAmt, amount);
   }
 
-  function projectTile(x, y) {
-    const c = tileCenter(x, y);
-    const v = new THREE.Vector3(c.x, 1.05, c.z).project(camera);
+  function projectWorld(x, z, y = 1.05) {
+    const v = new THREE.Vector3(x, y, z).project(camera);
     const rect = canvas.getBoundingClientRect();
     return {
       x: (v.x * 0.5 + 0.5) * rect.width,
@@ -565,137 +606,123 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     };
   }
 
+  function projectTile(x, y) {
+    return projectWorld(x, y);
+  }
+
   function idlePose(time) {
     const breath = Math.sin(time * 2.1) * 0.012;
-    knight.hips.position.y = 0.46 + breath;
+    knight.hips.position.y = 0.5 + breath;
     knight.leftLeg.hip.rotation.x = lerp(knight.leftLeg.hip.rotation.x, 0, 0.14);
     knight.rightLeg.hip.rotation.x = lerp(knight.rightLeg.hip.rotation.x, 0, 0.14);
     knight.leftArm.shoulder.rotation.x = lerp(knight.leftArm.shoulder.rotation.x, 0.1, 0.14);
-    if (!anim.attack) {
+    if (anim.slash <= 0) {
       knight.rightArm.shoulder.rotation.x = lerp(knight.rightArm.shoulder.rotation.x, 0.08, 0.14);
     }
     knight.cape.rotation.x = 0.14 + Math.sin(time * 1.6) * 0.05;
   }
 
-  function walkPose(phase) {
+  function walkPose(phase, speed) {
+    const amp = Math.min(1, speed / 3.2);
     const swing = Math.sin(phase * Math.PI * 2);
-    knight.leftLeg.hip.rotation.x = swing * 0.68;
-    knight.rightLeg.hip.rotation.x = -swing * 0.68;
-    knight.leftLeg.shin.rotation.x = Math.max(0, -swing) * 0.5;
-    knight.rightLeg.shin.rotation.x = Math.max(0, swing) * 0.5;
-    knight.leftArm.shoulder.rotation.x = -swing * 0.42;
-    if (!anim.attack) knight.rightArm.shoulder.rotation.x = swing * 0.48;
-    knight.hips.position.y = 0.46 + Math.abs(swing) * 0.038;
-    knight.cape.rotation.x = 0.2 + swing * 0.12;
+    knight.leftLeg.hip.rotation.x = swing * 0.72 * amp;
+    knight.rightLeg.hip.rotation.x = -swing * 0.72 * amp;
+    knight.leftLeg.shin.rotation.x = Math.max(0, -swing) * 0.55 * amp;
+    knight.rightLeg.shin.rotation.x = Math.max(0, swing) * 0.55 * amp;
+    knight.leftArm.shoulder.rotation.x = -swing * 0.46 * amp;
+    if (anim.slash <= 0) knight.rightArm.shoulder.rotation.x = swing * 0.5 * amp;
+    knight.hips.position.y = 0.5 + Math.abs(swing) * 0.04 * amp;
+    knight.cape.rotation.x = 0.18 + swing * 0.16 * amp + speed * 0.03;
+    knight.cape.rotation.z = Math.sin(phase * Math.PI * 2 + 0.6) * 0.08 * amp;
   }
 
   function updateKnight(dt, time) {
-    const targetYaw = FACE_YAW[facing] ?? yaw;
-    yaw += angleDelta(yaw, targetYaw) * Math.min(1, dt * 12);
-    knight.root.rotation.y = yaw;
-
-    if (anim.move) {
-      const elapsed = (performance.now() - anim.move.start) / 1000;
-      const u = smoothstep(elapsed / anim.move.duration);
-      const a = tileCenter(anim.move.from.x, anim.move.from.y);
-      const b = tileCenter(anim.move.to.x, anim.move.to.y);
-      knight.root.position.x = lerp(a.x, b.x, u);
-      knight.root.position.z = lerp(a.z, b.z, u);
-      walkPose((elapsed / anim.move.duration) % 1);
-      if (elapsed >= anim.move.duration) {
-        placeKnight(anim.move.to.x, anim.move.to.y);
-        const done = anim.move.resolve;
-        anim.move = null;
-        done();
+    const player = realtime && realtime.player;
+    if (player) {
+      placeKnight(player.x, player.z);
+      yaw += angleDelta(yaw, player.yaw) * Math.min(1, dt * 12);
+      knight.root.rotation.y = yaw;
+      const speed = player.speed || 0;
+      if (speed > 0.18) {
+        walkPhase += dt * (1.6 + speed * 0.85);
+        walkPose(walkPhase, speed);
+        const stride = Math.floor(walkPhase * 2);
+        if (stride !== lastStride) {
+          lastStride = stride;
+          if (realtime.onFootstep) realtime.onFootstep();
+        }
+      } else {
+        idlePose(time);
       }
-    } else if (anim.bump) {
-      const elapsed = (performance.now() - anim.bump.start) / 1000;
-      const u = elapsed / anim.bump.duration;
-      const dir = DIR_VEC[anim.bump.dirName];
-      const recoil = Math.sin(Math.min(1, u) * Math.PI) * 0.12;
-      const home = snapshot ? tileCenter(snapshot.player.x, snapshot.player.y) : knight.root.position;
-      knight.root.position.x = home.x + dir.x * recoil;
-      knight.root.position.z = home.z + dir.z * recoil;
-      idlePose(time);
-      if (elapsed >= anim.bump.duration) {
-        if (snapshot) placeKnight(snapshot.player.x, snapshot.player.y);
-        const done = anim.bump.resolve;
-        anim.bump = null;
-        done();
-      }
-    } else {
+    } else if (snapshot) {
+      placeKnight(snapshot.player.x, snapshot.player.y);
       idlePose(time);
     }
 
-    if (anim.attack) {
-      const elapsed = (performance.now() - anim.attack.start) / 1000;
-      const u = elapsed / anim.attack.duration;
+    if (anim.slash > 0) {
+      anim.slash -= dt;
+      const u = 1 - Math.max(0, anim.slash) / 0.28;
       const slash = Math.sin(Math.min(1, u) * Math.PI);
-      knight.rightArm.shoulder.rotation.x = -slash * 1.85;
-      knight.rightArm.forearm.rotation.x = -slash * 0.7;
+      knight.rightArm.shoulder.rotation.x = -slash * 1.95;
+      knight.rightArm.shoulder.rotation.y = slash * 0.85;
+      knight.rightArm.forearm.rotation.x = -slash * 0.75;
       knight.body.position.z = slash * 0.08;
       slashArc.position.copy(knight.root.position);
-      slashArc.position.y = 0.72;
-      slashArc.rotation.set(-Math.PI / 2.4, yaw, 0);
-      mats.slash.opacity = Math.max(0.15, slash);
-      if (elapsed >= anim.attack.duration) {
+      slashArc.position.y = 0.7;
+      slashArc.rotation.set(-Math.PI / 2.15, yaw, 0);
+      mats.slash.opacity = Math.max(0.12, slash);
+      if (anim.slash <= 0) {
         knight.rightArm.forearm.rotation.x = 0;
+        knight.rightArm.shoulder.rotation.y = 0;
         knight.body.position.z = 0;
         slashArc.visible = false;
         mats.slash.opacity = 0;
-        const done = anim.attack.resolve;
-        anim.attack = null;
-        done();
       }
     }
 
     const flicker = 0.86 + Math.sin(time * 17.0) * 0.08 + Math.sin(time * 29.0) * 0.05;
-    knight.glow.intensity = (snapshot && snapshot.fogEnabled ? 8.5 : 4.2) * flicker;
+    knight.glow.intensity = (snapshot && snapshot.fogEnabled ? 8.2 : 4.2) * flicker;
     knight.flame.scale.setScalar(0.9 + flicker * 0.15);
     knight.flame.position.y = 0.18 + Math.sin(time * 21) * 0.01;
     if (anim.flash > 0) {
       anim.flash -= dt;
-      knight.glow.intensity += 1.8 * Math.max(0, anim.flash / 0.18);
+      knight.glow.intensity += 1.8 * Math.max(0, anim.flash / 0.16);
     }
   }
 
+  function swingLimb(limb, amount) {
+    if (!limb) return;
+    if (limb.rotation) limb.rotation.x = amount;
+  }
+
   function updateMonsters(dt, time) {
-    if (!snapshot) return;
-
-    if (anim.monsterMoves) {
-      const elapsed = (performance.now() - anim.monsterMoves.start) / 1000;
-      const u = smoothstep(elapsed / anim.monsterMoves.duration);
-      anim.monsterMoves.moves.forEach((move) => {
-        const monster = monsters[tileKey(move.to.x, move.to.y)];
-        if (!monster) return;
-        const a = tileCenter(move.from.x, move.from.y);
-        const b = tileCenter(move.to.x, move.to.y);
-        monster.root.position.x = lerp(a.x, b.x, u);
-        monster.root.position.z = lerp(a.z, b.z, u);
-      });
-      if (elapsed >= anim.monsterMoves.duration) {
-        anim.monsterMoves.moves.forEach((move) => {
-          const fromKey = tileKey(move.from.x, move.from.y);
-          const toKey = tileKey(move.to.x, move.to.y);
-          const monster = monsters[toKey];
-          if (monster) {
-            const c = tileCenter(move.to.x, move.to.y);
-            monster.root.position.set(c.x, 0, c.z);
-            monster.movedAway = false;
-            monster.pendingKey = null;
-          }
-          if (fromKey !== toKey) delete monsters[fromKey];
-        });
-        const done = anim.monsterMoves.resolve;
-        anim.monsterMoves = null;
-        done();
+    const actors = realtime && realtime.monsters ? realtime.monsters : [];
+    actors.forEach((actor) => {
+      const monster = monsters[actor.id];
+      if (!monster || monster.dead) return;
+      monster.root.position.set(actor.x, 0, actor.z);
+      monster.tileX = Math.round(actor.x);
+      monster.tileY = Math.round(actor.z);
+      monster.info = actor;
+      monster.root.rotation.y += angleDelta(monster.root.rotation.y, actor.yaw || 0) * Math.min(1, dt * 8);
+      const stride = Math.sin(time * 8 + actor.x) * Math.min(1, (actor.speed || 0) / 2);
+      swingLimb(monster.leftLeg, stride * 0.45);
+      swingLimb(monster.rightLeg, -stride * 0.45);
+      swingLimb(monster.leftArm, -stride * 0.3);
+      if (actor.ai === 'telegraph') {
+        swingLimb(monster.rightArm, -1.1);
+        monster.body.rotation.x = -0.18;
+      } else if (actor.ai === 'strike') {
+        swingLimb(monster.rightArm, 0.9);
+        monster.body.rotation.x = 0.2;
+      } else {
+        swingLimb(monster.rightArm, stride * 0.3);
+        monster.body.rotation.x = 0;
       }
-    }
+    });
 
-    Object.entries(monsters).forEach(([key, monster]) => {
+    Object.values(monsters).forEach((monster) => {
       if (monster.dead) return;
-      const [mx, my] = key.split(',').map(Number);
-
       if (monster.dying > 0) {
         monster.dying += dt;
         const u = Math.min(1, monster.dying / 0.45);
@@ -714,32 +741,16 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
         return;
       }
 
-      monster.body.position.y = Math.sin(time * 2.4 + mx) * 0.02;
-      monster.body.rotation.z = Math.sin(time * 1.7 + my) * 0.04;
-      if (monster.leftArm.rotation) {
-        monster.leftArm.rotation.x = Math.sin(time * 2.2) * 0.1;
-        monster.rightArm.rotation.x = -Math.sin(time * 2.2) * 0.1;
-      }
+      monster.body.position.y = Math.sin(time * 2.4 + monster.tileX) * 0.02;
       if (monster.hpBar && monster.hpBar.root.visible) {
         monster.hpBar.root.quaternion.copy(camera.quaternion);
       }
-
-      const dx = snapshot.player.x - mx;
-      const dy = snapshot.player.y - my;
-      if (dx * dx + dy * dy <= 25) {
-        const target = Math.atan2(dx, dy);
-        monster.root.rotation.y += angleDelta(monster.root.rotation.y, target) * Math.min(1, dt * 5);
-      }
-
       if (monster.hit > 0) {
         monster.hit -= dt;
         const flash = Math.max(0, monster.hit / 0.28);
         monster.eyeL.material.emissiveIntensity = 1.8 + flash * 2;
         monster.eyeR.material.emissiveIntensity = 1.8 + flash * 2;
         monster.body.position.z = -flash * 0.14;
-      } else if (monster.lunge > 0) {
-        monster.lunge -= dt;
-        monster.body.position.z = Math.sin((1 - monster.lunge / 0.22) * Math.PI) * 0.16;
       } else {
         monster.body.position.z = 0;
       }
@@ -747,18 +758,17 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
 
     Object.values(chests).forEach((chest) => {
       if (chest.opened) {
-        chest.lidPivot.rotation.x = lerp(chest.lidPivot.rotation.x, -1.1, 0.28);
-        chest.root.scale.setScalar(lerp(chest.root.scale.x, 0.001, 0.18));
-        if (chest.root.scale.x < 0.08) chest.root.visible = false;
+        chest.lidPivot.rotation.x = lerp(chest.lidPivot.rotation.x, -1.15, 0.22);
+        chest.glow.intensity = 0.15;
       } else {
-        chest.glow.intensity = 0.5 + Math.sin(time * 3.2) * 0.14;
+        chest.glow.intensity = 0.55 + Math.sin(time * 3.2) * 0.16;
       }
     });
 
     sconces.forEach((sconce, i) => {
       const flicker = 0.85 + Math.sin(time * 15 + i) * 0.12;
       sconce.flame.scale.setScalar(flicker);
-      if (sconce.root.visible) sconce.glow.intensity = 1.2 * flicker;
+      if (sconce.root.visible) sconce.glow.intensity = 1.25 * flicker;
     });
   }
 
@@ -788,11 +798,34 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     }
     sparkles.points.geometry.attributes.position.needsUpdate = true;
 
-    // Soft idle sparkle above unopened chests and the exit.
-    Object.values(chests).forEach((chest, idx) => {
-      if (chest.opened || !chest.root.visible) return;
-      chest.glow.intensity = 0.45 + Math.sin(time * 3 + idx) * 0.12;
-    });
+    for (let i = 0; i < sparks.count; i += 1) {
+      if (sparks.life[i] > 0) {
+        sparks.life[i] -= dt;
+        sparks.positions[i * 3 + 1] += dt * 0.8;
+        sparks.positions[i * 3] += (Math.random() - 0.5) * dt * 0.6;
+      } else {
+        sparks.positions[i * 3 + 1] = -10;
+      }
+    }
+    sparks.points.geometry.attributes.position.needsUpdate = true;
+
+    const liveSconces = sconces.filter((s) => s.root.visible);
+    for (let i = 0; i < sconceEmbers.count; i += 1) {
+      sconceEmbers.life[i] -= dt;
+      if (sconceEmbers.life[i] <= 0 && liveSconces.length) {
+        const sconce = liveSconces[i % liveSconces.length];
+        const pos = sconce.flame.getWorldPosition(new THREE.Vector3());
+        sconceEmbers.life[i] = 0.35 + Math.random() * 0.4;
+        sconceEmbers.positions[i * 3] = pos.x;
+        sconceEmbers.positions[i * 3 + 1] = pos.y;
+        sconceEmbers.positions[i * 3 + 2] = pos.z;
+      } else if (sconceEmbers.life[i] > 0) {
+        sconceEmbers.positions[i * 3 + 1] += dt * 0.4;
+      } else {
+        sconceEmbers.positions[i * 3 + 1] = -10;
+      }
+    }
+    sconceEmbers.points.geometry.attributes.position.needsUpdate = true;
   }
 
   function cameraOffset() {
@@ -874,12 +907,12 @@ export function createDungeon3D({ viewport, canvas, fallback }) {
     setActive,
     loadFloor,
     syncWorld,
-    playMove,
-    playBump,
-    playAttack,
-    playMonsterMoves,
+    setRealtime,
+    playSlash,
+    playHit,
     playLoot,
     shake,
+    projectWorld,
     projectTile,
     resize,
     dispose,
