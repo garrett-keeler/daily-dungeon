@@ -16,6 +16,9 @@
   --glow: 0 0 10px currentColor;
   --tile: clamp(11px, 2.35vw, 20px);
   --map-width: min(96vw, 980px);
+  --dungeon-tile: clamp(42px, 7vw, 56px);
+  --tile-size: 16px;
+  --move-ms: 140ms;
 }
 
 * {
@@ -182,10 +185,11 @@ h1 {
   justify-content: center;
 }
 
-.map {
+/* The viewport is the framed window. Terminal skin shows the whole map;
+   Dungeon skin clips a zoomed camera that follows the player. */
+.viewport {
+  position: relative;
   width: var(--map-width);
-  display: grid;
-  grid-template-columns: repeat(40, 1fr);
   background: #03050a;
   border: 1px solid #2b3c55;
   border-radius: 10px;
@@ -195,6 +199,170 @@ h1 {
     inset 0 0 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
   user-select: none;
+}
+
+.viewport.zoomed {
+  width: min(96vw, 760px);
+  height: min(58vh, 520px);
+}
+
+.camera {
+  position: relative;
+  width: max-content;
+  will-change: transform;
+  transition: transform var(--move-ms) linear;
+}
+
+.map {
+  width: var(--map-width);
+  display: grid;
+  grid-template-columns: repeat(40, 1fr);
+  background: #03050a;
+}
+
+.viewport.zoomed .map {
+  width: calc(40 * var(--dungeon-tile));
+  grid-template-columns: repeat(40, var(--dungeon-tile));
+}
+
+.viewport.zoomed .tile {
+  width: var(--dungeon-tile);
+  height: var(--dungeon-tile);
+  aspect-ratio: auto;
+  font-size: calc(var(--dungeon-tile) * 0.55);
+}
+
+.actors {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.player-sprite {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+  transition: transform var(--move-ms) linear;
+}
+
+.player-body {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--player);
+  font-size: var(--tile);
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 0 12px #7cf7ff, 0 0 22px rgba(124, 247, 255, 0.7);
+}
+
+.viewport.zoomed .player-body {
+  font-size: calc(var(--dungeon-tile) * 0.55);
+}
+
+/* Warm torchlight follows the player when Dungeon skin and Fog are both on. */
+.torch {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: calc(var(--tile-size) * 8);
+  height: calc(var(--tile-size) * 8);
+  margin-left: calc(var(--tile-size) * -3.5);
+  margin-top: calc(var(--tile-size) * -3.5);
+  background: radial-gradient(
+    circle,
+    rgba(255, 186, 92, 0.34) 0%,
+    rgba(255, 140, 48, 0.14) 38%,
+    transparent 70%
+  );
+  mix-blend-mode: screen;
+  opacity: 0;
+  will-change: transform;
+  transition: transform var(--move-ms) linear, opacity 180ms ease;
+}
+
+.viewport.skin-dungeon.fog-on .torch {
+  opacity: 1;
+}
+
+.player-sprite.stepping .player-body {
+  animation: step-bob var(--move-ms) ease-out;
+}
+
+.player-sprite.bump-up .player-body { animation: bump-up 160ms ease-out; }
+.player-sprite.bump-down .player-body { animation: bump-down 160ms ease-out; }
+.player-sprite.bump-left .player-body { animation: bump-left 160ms ease-out; }
+.player-sprite.bump-right .player-body { animation: bump-right 160ms ease-out; }
+
+.player-sprite.lunge-up .player-body { animation: lunge-up 160ms ease-out; }
+.player-sprite.lunge-down .player-body { animation: lunge-down 160ms ease-out; }
+.player-sprite.lunge-left .player-body { animation: lunge-left 160ms ease-out; }
+.player-sprite.lunge-right .player-body { animation: lunge-right 160ms ease-out; }
+
+.tile.monster.hit {
+  animation: monster-hit 160ms ease-out;
+  z-index: 1;
+}
+
+@keyframes step-bob {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.08) translateY(-8%); }
+  100% { transform: scale(1); }
+}
+
+@keyframes bump-up {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-18%); }
+}
+
+@keyframes bump-down {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(18%); }
+}
+
+@keyframes bump-left {
+  0%, 100% { transform: translateX(0); }
+  40% { transform: translateX(-18%); }
+}
+
+@keyframes bump-right {
+  0%, 100% { transform: translateX(0); }
+  40% { transform: translateX(18%); }
+}
+
+@keyframes lunge-up {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-38%); }
+}
+
+@keyframes lunge-down {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(38%); }
+}
+
+@keyframes lunge-left {
+  0%, 100% { transform: translateX(0); }
+  40% { transform: translateX(-38%); }
+}
+
+@keyframes lunge-right {
+  0%, 100% { transform: translateX(0); }
+  40% { transform: translateX(38%); }
+}
+
+@keyframes monster-hit {
+  0% { filter: brightness(1); transform: translate(0, 0); }
+  30% { filter: brightness(2.1); transform: translate(2px, -1px); }
+  60% { filter: brightness(1.4); transform: translate(-2px, 1px); }
+  100% { filter: brightness(1); transform: translate(0, 0); }
 }
 
 .tile {
@@ -422,6 +590,25 @@ h1 {
   .log-lines li {
     white-space: normal;
   }
+
+  /* Keep the zoomed Dungeon view short enough that the D-pad stays on screen. */
+  .viewport.zoomed {
+    height: min(34dvh, 300px);
+  }
+
+  .log-lines {
+    min-height: 2.4em;
+  }
+}
+
+/* On phones, put the D-pad right under the map so it stays reachable. */
+@media (max-width: 899px) {
+  .topbar { order: 1; }
+  .controls { order: 2; }
+  .stage { order: 3; }
+  .dpad { order: 4; }
+  .log-panel { order: 5; }
+  .hint { order: 6; }
 }
 
 @media (min-width: 900px) {
@@ -465,10 +652,6 @@ h1 {
   background-image: url('/tiles/floor.png');
 }
 
-.map.skin-dungeon .tile.player {
-  background-image: url('/tiles/player.png');
-}
-
 .map.skin-dungeon .tile.monster {
   background-image: url('/tiles/monster.png');
 }
@@ -479,4 +662,14 @@ h1 {
 
 .map.skin-dungeon .tile.exit {
   background-image: url('/tiles/exit.png');
+}
+
+/* player.png has a square floor baked in. Feather the edges so the sprite
+   can slide over real floor tiles without a hard box around the hero. */
+.viewport.skin-dungeon .player-body {
+  color: transparent;
+  text-shadow: none;
+  background: url('/tiles/player.png') center / cover no-repeat;
+  -webkit-mask-image: radial-gradient(circle at 50% 54%, #000 50%, transparent 73%);
+  mask-image: radial-gradient(circle at 50% 54%, #000 50%, transparent 73%);
 }

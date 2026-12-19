@@ -25,7 +25,8 @@ bash dungeon.sh 42
 
 ## Play
 
-- Move `@` with arrow keys, WASD, or the on-screen D-pad.
+- Move `@` with arrow keys, WASD, or the on-screen D-pad. The player sprite slides from tile to tile.
+- `Skin: Terminal` shows the whole 40×20 map. `Skin: Dungeon` zooms in on the art tiles and follows the player.
 - `#` walls block movement.
 - Fog of war hides unexplored tiles, dims tiles you have already seen, and lights tiles near you. Toggle Fog off for a full-map demo.
 - Bump `M` to fight. You strike first; a surviving monster hits back.
