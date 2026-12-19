@@ -53,6 +53,28 @@ carve_v() {
   done
 }
 
+carve_v() {
+  local y1=$1 y2=$2 x=$3
+  if (( y1 > y2 )); then local t=$y1; y1=$y2; y2=$t; fi
+  for (( y=y1; y<=y2; y++ )); do
+    grid[y*WIDTH+x]="."
+  done
+}
+
+place_random() {
+  local symbol=$1 x y
+  while true; do
+    x=$(( RANDOM % WIDTH ))
+    y=$(( RANDOM % HEIGHT ))
+    if [[ "${grid[y*WIDTH+x]}" == "." ]]; then
+      grid[y*WIDTH+x]="$symbol"
+      return
+    fi
+  done
+}
+
+ROOM_COUNT=6
+
 ROOM_COUNT=6
 declare -a center_x center_y
 
@@ -74,6 +96,19 @@ for (( i=1; i<ROOM_COUNT; i++ )); do
     carve_v "${center_y[i-1]}" "${center_y[i]}" "${center_x[i-1]}"
     carve_h "${center_x[i-1]}" "${center_x[i]}" "${center_y[i]}"
   fi
+done
+
+grid[center_y[0]*WIDTH+center_x[0]]="S"
+grid[center_y[ROOM_COUNT-1]*WIDTH+center_x[ROOM_COUNT-1]]="E"
+
+monster_count=$(( 3 + RANDOM % 3 ))
+for (( i=0; i<monster_count; i++ )); do
+  place_random "M"
+done
+
+loot_count=$(( 2 + RANDOM % 2 ))
+for (( i=0; i<loot_count; i++ )); do
+  place_random "L"
 done
 
 echo "Daily Dungeon | Seed: $seed | Floor 1"
