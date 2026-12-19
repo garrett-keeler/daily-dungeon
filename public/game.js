@@ -1,5 +1,9 @@
 // Daily Dungeon browser game.
 // The server asks dungeon.sh for a 40x20 map; this file handles play.
+//
+// The 800 map tiles stay in the DOM after a floor loads. A persistent player
+// sprite slides from tile to tile with CSS transforms, so movement can animate
+// instead of teleporting. Dungeon skin zooms a camera onto that sprite.
 
 const WIDTH = 40;
 const HEIGHT = 20;
@@ -11,6 +15,12 @@ const MONSTER_DAMAGE = 2;
 const KILL_SCORE = 10;
 const POTION_HEAL = 6;
 const LOG_LIMIT = 3;
+
+// How long one step / bump / attack animation lasts.
+const MOVE_MS = 140;
+const BUMP_MS = 160;
+// Keep at most two waiting steps so held keys stay responsive without lag.
+const QUEUE_LIMIT = 2;
 
 const DIRS = {
   up: { x: 0, y: -1 },
@@ -35,7 +45,12 @@ const KEY_DIRS = {
 };
 
 const els = {
+  viewport: document.getElementById('viewport'),
+  camera: document.getElementById('camera'),
   map: document.getElementById('map'),
+  torch: document.getElementById('torch'),
+  playerSprite: document.getElementById('player-sprite'),
+  playerBody: document.getElementById('player-body'),
   hpFill: document.getElementById('hp-fill'),
   hpText: document.getElementById('hp-text'),
   floorText: document.getElementById('floor-text'),
@@ -69,6 +84,14 @@ const state = {
   log: [],
   busy: false,
   gameOver: false,
+  tileEls: [],
+};
+
+// Keyboard / D-pad input is queued so a step can finish sliding before the next one.
+const input = {
+  queue: [],
+  held: [],
+  animating: false,
 };
 
 function tileKey(x, y) {
@@ -86,6 +109,10 @@ function tileAt(x, y) {
 function setTile(x, y, symbol) {
   const row = state.grid[y];
   state.grid[y] = row.slice(0, x) + symbol + row.slice(x + 1);
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // Same inputs always produce the same loot, so a seed is replayable.
@@ -138,6 +165,12 @@ function monsterAt(x, y) {
   return state.monsters[tileKey(x, y)];
 }
 
+function tileSize() {
+  const tile = state.tileEls[0] && state.tileEls[0][0];
+  if (!tile) return 16;
+  return tile.getBoundingClientRect().width;
+}
+
 function renderHud() {
   const hpRatio = Math.max(0, state.hp) / MAX_HP;
   els.hpFill.style.width = `${hpRatio * 100}%`;
@@ -151,7 +184,6 @@ function renderHud() {
   els.seedText.textContent = state.seed || '—';
   els.fogBtn.textContent = state.fogEnabled ? 'Fog: On' : 'Fog: Off';
   els.fogBtn.setAttribute('aria-pressed', String(state.fogEnabled));
-  els.map.classList.toggle('skin-dungeon', state.dungeonSkin);
   els.skinBtn.textContent = state.dungeonSkin ? 'Skin: Dungeon' : 'Skin: Terminal';
   els.skinBtn.setAttribute('aria-pressed', String(state.dungeonSkin));
 }
@@ -160,10 +192,16 @@ function renderLog() {
   els.logLines.innerHTML = state.log.map((line) => `<li>${line}</li>`).join('');
 }
 
-function tileClass(x, y, symbol) {
-  if (state.player.x === x && state.player.y === y) {
-    return 'player';
-  }
+function applySkinClasses() {
+  els.map.classList.toggle('skin-dungeon', state.dungeonSkin);
+  els.viewport.classList.toggle('skin-dungeon', state.dungeonSkin);
+  els.viewport.classList.toggle('zoomed', state.dungeonSkin);
+  els.viewport.classList.toggle('fog-on', state.fogEnabled);
+}
+
+// The player is drawn as a sprite on top of the tiles, so a tile never has to
+// become "the player". That lets the sprite slide while the floor stays put.
+function tileKind(symbol) {
   if (symbol === '#') return 'wall';
   if (symbol === 'E') return 'exit';
   if (symbol === 'M') return 'monster';
@@ -171,41 +209,116 @@ function tileClass(x, y, symbol) {
   return 'floor';
 }
 
-function tileGlyph(x, y, symbol) {
-  if (state.player.x === x && state.player.y === y) {
-    return '@';
-  }
-  if (symbol === 'S') {
-    return '.';
-  }
-  return symbol === '.' ? '.' : symbol;
+function tileGlyph(symbol) {
+  if (symbol === 'S' || symbol === '.') return '.';
+  return symbol;
 }
 
-function renderMap() {
-  const cells = [];
+function buildMapTiles() {
+  els.map.replaceChildren();
+  state.tileEls = [];
+  for (let y = 0; y < HEIGHT; y += 1) {
+    const row = [];
+    for (let x = 0; x < WIDTH; x += 1) {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      els.map.appendChild(tile);
+      row.push(tile);
+    }
+    state.tileEls.push(row);
+  }
+}
+
+function updateTile(x, y) {
+  const el = state.tileEls[y][x];
+  const key = tileKey(x, y);
+  const visible = isVisible(x, y);
+  const explored = state.explored.has(key) || !state.fogEnabled;
+
+  if (!explored) {
+    el.className = 'tile unseen';
+    el.textContent = '';
+    return;
+  }
+
+  const symbol = tileAt(x, y);
+  const fogClass = visible ? 'visible' : 'explored';
+  el.className = `tile ${tileKind(symbol)} ${fogClass}`;
+  el.textContent = tileGlyph(symbol);
+}
+
+function updateAllTiles() {
+  if (state.tileEls.length !== HEIGHT) {
+    buildMapTiles();
+  }
   for (let y = 0; y < HEIGHT; y += 1) {
     for (let x = 0; x < WIDTH; x += 1) {
-      const key = tileKey(x, y);
-      const visible = isVisible(x, y);
-      const explored = state.explored.has(key) || !state.fogEnabled;
-      const symbol = tileAt(x, y);
-
-      if (!explored) {
-        cells.push('<div class="tile unseen"></div>');
-        continue;
-      }
-
-      const kind = tileClass(x, y, symbol);
-      const fogClass = visible ? 'visible' : 'explored';
-      cells.push(`<div class="tile ${kind} ${fogClass}">${tileGlyph(x, y, symbol)}</div>`);
+      updateTile(x, y);
     }
   }
-  els.map.innerHTML = cells.join('');
 }
 
-function render() {
+function syncMetrics() {
+  const size = tileSize();
+  els.viewport.style.setProperty('--tile-size', `${size}px`);
+  els.playerSprite.style.width = `${size}px`;
+  els.playerSprite.style.height = `${size}px`;
+}
+
+// Place the sprite on a tile. animate=true lets CSS transition the transform.
+function placePlayer(animate) {
+  const size = tileSize();
+  const x = state.player.x * size;
+  const y = state.player.y * size;
+  els.playerSprite.style.transition = animate ? '' : 'none';
+  els.torch.style.transition = animate ? '' : 'none';
+  els.playerSprite.style.transform = `translate(${x}px, ${y}px)`;
+  els.torch.style.transform = `translate(${x}px, ${y}px)`;
+}
+
+// Dungeon skin: keep the player near the middle of the viewport, but never
+// pan past the edges of the 40x20 map. Terminal skin shows the whole map.
+function placeCamera(animate) {
+  if (!state.dungeonSkin) {
+    els.camera.style.transition = 'none';
+    els.camera.style.transform = 'translate(0px, 0px)';
+    return;
+  }
+
+  const tile = tileSize();
+  const viewW = els.viewport.clientWidth;
+  const viewH = els.viewport.clientHeight;
+  const mapW = WIDTH * tile;
+  const mapH = HEIGHT * tile;
+  const playerCX = (state.player.x + 0.5) * tile;
+  const playerCY = (state.player.y + 0.5) * tile;
+
+  let x = viewW / 2 - playerCX;
+  let y = viewH / 2 - playerCY;
+
+  if (mapW <= viewW) {
+    x = (viewW - mapW) / 2;
+  } else {
+    x = Math.min(0, Math.max(viewW - mapW, x));
+  }
+
+  if (mapH <= viewH) {
+    y = (viewH - mapH) / 2;
+  } else {
+    y = Math.min(0, Math.max(viewH - mapH, y));
+  }
+
+  els.camera.style.transition = animate ? '' : 'none';
+  els.camera.style.transform = `translate(${x}px, ${y}px)`;
+}
+
+function renderWorld({ snapActors }) {
   renderHud();
-  renderMap();
+  applySkinClasses();
+  updateAllTiles();
+  syncMetrics();
+  placePlayer(!snapActors);
+  placeCamera(!snapActors);
   renderLog();
 }
 
@@ -250,6 +363,7 @@ async function fetchFloor(seed, floor) {
 
 async function loadFloor(seed, floor, { resetRun }) {
   state.busy = true;
+  input.queue = [];
   try {
     const dungeon = await fetchFloor(seed, floor);
 
@@ -272,7 +386,8 @@ async function loadFloor(seed, floor, { resetRun }) {
     revealAroundPlayer();
     hideOverlay();
     addLog(`Entered Floor ${state.floor} (map seed ${dungeon.floorSeed}).`);
-    render();
+    buildMapTiles();
+    renderWorld({ snapActors: true });
   } finally {
     state.busy = false;
   }
@@ -335,6 +450,7 @@ function collectLoot(x, y) {
 async function descend() {
   const nextFloor = state.floor + 1;
   state.busy = true;
+  input.queue = [];
   showOverlay({
     kicker: `Floor ${state.floor} cleared`,
     title: `Descending to Floor ${nextFloor}`,
@@ -343,10 +459,39 @@ async function descend() {
     onClick: () => {},
   });
   addLog(`You found the exit. Descending to Floor ${nextFloor}...`);
-  render();
+  renderHud();
+  renderLog();
 
-  await new Promise((resolve) => setTimeout(resolve, 900));
+  await wait(900);
   await loadFloor(state.seed, nextFloor, { resetRun: false });
+}
+
+// Restart a CSS animation even if the same class is already on the element.
+function replayClass(el, className) {
+  el.classList.remove(className);
+  void el.offsetWidth;
+  el.classList.add(className);
+}
+
+async function playStep() {
+  replayClass(els.playerSprite, 'stepping');
+  await wait(MOVE_MS);
+  els.playerSprite.classList.remove('stepping');
+}
+
+async function playBump(dirName) {
+  replayClass(els.playerSprite, `bump-${dirName}`);
+  await wait(BUMP_MS);
+  els.playerSprite.classList.remove(`bump-${dirName}`);
+}
+
+async function playAttack(dirName, x, y) {
+  const monsterTile = state.tileEls[y][x];
+  replayClass(els.playerSprite, `lunge-${dirName}`);
+  replayClass(monsterTile, 'hit');
+  await wait(BUMP_MS);
+  els.playerSprite.classList.remove(`lunge-${dirName}`);
+  monsterTile.classList.remove('hit');
 }
 
 async function tryMove(dirName) {
@@ -361,13 +506,15 @@ async function tryMove(dirName) {
   if (!inBounds(nextX, nextY) || tileAt(nextX, nextY) === '#') {
     addLog('A wall blocks the way.');
     renderHud();
+    await playBump(dirName);
     return;
   }
 
   if (tileAt(nextX, nextY) === 'M') {
+    await playAttack(dirName, nextX, nextY);
     fight(nextX, nextY);
     revealAroundPlayer();
-    render();
+    renderWorld({ snapActors: true });
     return;
   }
 
@@ -378,11 +525,65 @@ async function tryMove(dirName) {
   }
 
   revealAroundPlayer();
-  render();
+  renderHud();
+  updateAllTiles();
+  placePlayer(true);
+  placeCamera(true);
+  await playStep();
 
   if (tileAt(nextX, nextY) === 'E') {
     await descend();
   }
+}
+
+function enqueueMove(dirName) {
+  if (!DIRS[dirName] || state.gameOver) return;
+  if (input.queue.length >= QUEUE_LIMIT) {
+    input.queue[input.queue.length - 1] = dirName;
+  } else {
+    input.queue.push(dirName);
+  }
+  pumpMoves();
+}
+
+function nextQueuedDir() {
+  if (input.queue.length) return input.queue.shift();
+  if (input.held.length) return input.held[input.held.length - 1];
+  return null;
+}
+
+async function pumpMoves() {
+  if (input.animating || state.busy || state.gameOver) return;
+  const dirName = nextQueuedDir();
+  if (!dirName) return;
+
+  input.animating = true;
+  try {
+    await tryMove(dirName);
+  } finally {
+    input.animating = false;
+  }
+
+  if (!state.busy && !state.gameOver && (input.queue.length || input.held.length)) {
+    pumpMoves();
+  }
+}
+
+function rememberHeld(dirName) {
+  input.held = input.held.filter((dir) => dir !== dirName);
+  input.held.push(dirName);
+}
+
+function forgetHeld(dirName) {
+  input.held = input.held.filter((dir) => dir !== dirName);
+}
+
+function refreshLayout() {
+  if (!state.tileEls.length) return;
+  applySkinClasses();
+  syncMetrics();
+  placePlayer(false);
+  placeCamera(false);
 }
 
 function bindControls() {
@@ -404,12 +605,12 @@ function bindControls() {
 
   document.getElementById('fog-btn').addEventListener('click', () => {
     state.fogEnabled = !state.fogEnabled;
-    render();
+    renderWorld({ snapActors: true });
   });
 
-    els.skinBtn.addEventListener('click', () => {
+  els.skinBtn.addEventListener('click', () => {
     state.dungeonSkin = !state.dungeonSkin;
-    renderHud();
+    renderWorld({ snapActors: true });
   });
 
   document.getElementById('restart-btn').addEventListener('click', () => {
@@ -420,23 +621,35 @@ function bindControls() {
     els.helpDialog.showModal();
   });
 
-  document.querySelector('.dpad').addEventListener('click', (event) => {
+  document.querySelector('.dpad').addEventListener('pointerdown', (event) => {
     const button = event.target.closest('[data-dir]');
     if (!button) return;
+    event.preventDefault();
     const dir = button.getAttribute('data-dir');
     if (dir === 'wait') {
       addLog('You wait and listen.');
       return;
     }
-    tryMove(dir);
+    enqueueMove(dir);
   });
 
   window.addEventListener('keydown', (event) => {
     const dir = KEY_DIRS[event.key];
     if (!dir) return;
     event.preventDefault();
-    tryMove(dir);
+    // Ignore the browser's key-repeat; held movement is driven by our own queue.
+    if (event.repeat) return;
+    rememberHeld(dir);
+    enqueueMove(dir);
   });
+
+  window.addEventListener('keyup', (event) => {
+    const dir = KEY_DIRS[event.key];
+    if (!dir) return;
+    forgetHeld(dir);
+  });
+
+  window.addEventListener('resize', refreshLayout);
 }
 
 async function boot() {
